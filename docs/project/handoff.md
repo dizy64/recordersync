@@ -136,7 +136,7 @@ uv sync
 uv run pytest tests/unit -q
 ```
 
-그다음 관련 테스트 파일에서 RED를 만들고 구현한다. 완료 시 전체 검사, 벤치 필요 여부, 비밀정보·미디어 추적 여부, 문서 갱신 여부를 확인한 뒤 작업 브랜치 PR을 만든다. `main` 직접 commit/push/merge는 금지하며 Unit Tests, Synthetic FFmpeg E2E, Quality 통과 후 GitHub PR에서 병합한다.
+동작을 바꿀 때는 관련 테스트 파일에서 의도한 실패를 확인한 뒤 구현한다. 문서만 바꾸면 diff·링크·명령을 실제 코드와 대조한다. 완료 시 전체 검사, 벤치 필요 여부, 비밀정보·미디어 추적 여부, 문서 갱신 여부를 확인한 뒤 작업 브랜치 PR을 만든다. `main` 직접 commit/push/merge는 금지하며 Unit Tests, Synthetic FFmpeg E2E, Quality 통과 후 GitHub PR에서 병합한다.
 
 ## 배포·전역 설치 인수인계
 
@@ -150,11 +150,6 @@ recordersync --version
 
 원격 main에서 설치할 때는 `--refresh`와 Git SSH source를 사용한다. 안정적인 운영 배포에는 main이 아니라 tag 또는 commit SHA를 고정한다.
 
-## 작업 종료 보고 형식
+## 결과 기록
 
-- 변경 요약: 목표, 주요 결정, 변경 파일
-- 테스트 결과: 케이스 수, 커버리지, 관련 smoke
-- 성능 결과: 입력 규모, 총시간, p95/p99, peak RSS
-- 보안·데이터: 비밀정보·사용자 미디어·절대 경로 포함 여부
-- 남은 위험과 다음 작업
-- CLAUDE.md/문서 개선 제안
+변경 이유와 실제 검증 결과, 남은 위험을 기록한다. 성능 경로가 바뀐 경우 같은 입력에서 총시간·p95/p99·peak RSS를 비교한다. 문서 개선은 구체적인 누락이나 충돌을 확인한 경우에 제안한다.

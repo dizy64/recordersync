@@ -1,29 +1,12 @@
-# CLAUDE.md
+# recordersync 개발 지침
 
-## 프로젝트 개요
+분할된 레코더 녹음을 논리 세션으로 구성해 영상과 매칭하는 macOS CLI다. Python 3.14+, uv, FFmpeg/ffprobe를 사용한다. 새 환경에서 CI와 맞추려면 `export UV_PYTHON=3.14`로 인터프리터를 지정한다. `AGENTS.md`는 이 파일을 가리킨다. 문서는 `docs/{관심사}/{file-name}.md`에 소문자 kebab-case로 작성한다.
 
-`recordersync`는 분할된 보이스레코더 녹음을 세션별로 구성하고, 영상의 내장 오디오와 일치하는 외부 오디오 구간을 찾아 교체하는 macOS CLI 도구다.
+## 변경 범위에 맞는 근거
 
-- Python 3.14 이상, `uv` 사용
-- FFmpeg/ffprobe 시스템 의존성
-- 비즈니스 로직은 I/O와 분리하고 단위 테스트로 검증
-- Plan -> Test(RED) -> Code(GREEN) -> Refactor 순서 준수
-- 최소 변경, strict mypy, ruff, pytest, pip-audit 통과
-- 코드 변경은 `../.worktrees/recordersync/{name}` worktree에서 수행
-- `main`에 직접 commit/push/merge하지 않고 작업 브랜치의 PR과 필수 CI를 통해 병합
-- `AGENTS.md`는 이 파일을 가리키는 심볼릭 링크로 유지
-- 문서는 `docs/{관심사}/{file-name}.md` 구조와 소문자 kebab-case 파일명을 사용
-- 변동이 잦은 테스트 개수와 현재 커버리지는 문서에 고정하지 않고 로컬 검사와 CI 결과를 정본으로 사용
-
-## 작업 전 읽기 순서
-
-1. `docs/product/concept.md`: 제품 범위와 안전 정책
-2. `docs/design/architecture.md`: 알고리즘, 모듈 책임, 성능 기준
-3. `CONTRIBUTING.md`: worktree와 TDD 절차
-4. `docs/development/testing.md`: 테스트 지도와 목 작성 규칙
-5. `docs/project/handoff.md`: 알려진 한계와 다음 우선순위
-
-설치·운영 변경은 `docs/operations/guide.md`, 외부 JSON 변경은 `docs/reference/report-schema.md`, 개인정보·취약점 처리는 `SECURITY.md`를 함께 읽는다.
+- 작업은 최신 `main` 기반의 [전용 worktree](CONTRIBUTING.md)에서 진행한다. 기존 작업용 worktree가 있으면 재사용한다. 문서도 작업 브랜치와 PR을 거친다. `main`에 직접 commit·push·merge하지 않는다.
+- 제품 범위·원본 보호는 [제품 정책](docs/product/concept.md), 매칭·렌더·성능은 [아키텍처](docs/design/architecture.md), 회귀 검증과 대역은 [테스트 전략](docs/development/testing.md)에서 관련 부분을 확인한다.
+- 기존 작업을 이을 때는 [인수인계](docs/project/handoff.md), 설치·운영은 [운영 가이드](docs/operations/guide.md), JSON 변경은 [리포트 계약](docs/reference/report-schema.md), 개인정보·취약점은 [보안 정책](SECURITY.md)을 확인한다.
 
 ## 핵심 계약
 
@@ -42,7 +25,7 @@
 - 분석 `--report`의 재사용 입력은 경로·size·mtime을 검증하며, 불일치 시 조용히 재분석하지 않고 실패한다.
 - `REPORT_VERSION`이나 JSON 필드 계약을 변경하면 버전별 JSON Schema와 실제 payload 검증 테스트를 함께 갱신한다.
 - release 태그는 main 병합 커밋에만 생성하며 `pyproject.toml`, `recordersync.__version__`, `v<version>` 태그가 모두 일치해야 한다.
-- 원본/외부 오디오 볼륨은 각각 0.0~1.0이다. mix 기본값은 카메라 1.0, 외부 `10^(-12/20)`, 외부 HP80이며 사용자가 두 볼륨과 HPF를 덮어쓸 수 있다. fallback은 양쪽 1.0이고 replace에서는 카메라 볼륨을 적용하지 않는다.
+- 원본/외부 오디오 볼륨은 각각 0.0–1.0이다. mix 기본값은 카메라 1.0, 외부 `10^(-12/20)`, 외부 HP80이며 사용자가 두 볼륨과 HPF를 덮어쓸 수 있다. fallback은 양쪽 1.0이고 replace에서는 카메라 볼륨을 적용하지 않는다.
 - mix는 합산 뒤 `-16 LUFS`, `-1 dBTP`, stereo, `0.5 LU` 허용 오차의 음량 안전 정책을 기본 적용한다. replace는 네 값을 모두 명시할 때만 활성화한다. 동적 처리를 자동 적용하지 않고 최종 AAC 재검증 실패 파일을 게시하지 않는다.
 
 ## 목표 프로파일
@@ -60,24 +43,10 @@
 
 기본 출력 파일명은 `<원본 stem>.mp4`이며 자동 접두사·접미사를 붙이지 않는다. 사용자가 명시한 `--output-prefix/--output-suffix`만 적용하고 경로 구분자를 거부한다. 어떤 경우에도 출력 경로가 원본 영상과 같으면 `--overwrite` 여부와 무관하게 렌더하지 않는다.
 
-## 검증 명령
+## 검증과 병합
 
-```bash
-bash scripts/check.sh
-bash scripts/test-e2e.sh
-uv run python scripts/benchmark_matcher.py
-```
-
-비즈니스 로직 변경은 관련 단위 테스트 RED를 먼저 확인한 뒤 최소 구현으로 GREEN을 만든다. 알고리즘 변경은 전체 테스트와 벤치를 함께 실행하고, 단순 CLI·문서 변경은 영향받는 단위 테스트와 전체 정적 검사를 실행한다. 작업 종료 시 변경·테스트·성능·보안, 남은 위험, 문서 개선 제안을 보고한다.
-
-E2E는 사용자가 명시적으로 요청한 실제 도구 경계 검증이다. `tests/e2e/`는 고정 seed의 합성 미디어만 임시 디렉터리에 생성하고 네트워크·사용자 파일을 금지한다.
-
-## PR 병합 절차
-
-1. 최신 `main`에서 worktree 작업 브랜치를 만든다.
-2. RED→GREEN→Refactor와 로컬 검증을 완료하고 push한다.
-3. `gh pr create`로 PR을 만들고 변경·테스트·성능·보안 영향을 기록한다.
-4. GitHub Actions의 Unit Tests, Synthetic FFmpeg E2E, Quality가 모두 통과해야 한다.
-5. 미해결 리뷰 대화를 정리한 뒤 GitHub PR을 통해 병합하고 작업 브랜치를 삭제한다.
-
-긴급 상황에서도 branch protection을 우회하지 않는다. 보호 규칙 변경이 필요하면 이유와 복구 시점을 먼저 기록하고 별도 승인을 받는다.
+- 정책 변경은 I/O와 분리해 관련 단위 테스트에서 의도한 실패를 먼저 확인하고 최소 구현 후 다시 검증한다. 문서 변경은 diff와 링크, 언급한 명령·계약의 실제 동작을 대조한다. 변동하는 테스트 수나 커버리지는 지침에 고정하지 않는다.
+- `bash scripts/check.sh`로 Ruff, strict mypy, 문서 링크·버전, 단위 테스트, 의존성 감사와 패키지 빌드를 확인한다. 알고리즘 변경은 전체 테스트와 `uv run python scripts/benchmark_matcher.py`도 실행한다.
+- 실제 CLI·코덱 경계는 `bash scripts/test-e2e.sh`로 검증한다. 임시 디렉터리의 고정 seed 합성 미디어만 사용하고 사용자 파일과 네트워크에 접근하지 않는다.
+- PR에는 변경 이유와 검증 근거, 관련 성능·데이터 안전 영향과 남은 위험을 기록한다. 최신 main 기준 Unit Tests, Synthetic FFmpeg E2E, Quality 통과와 리뷰 대화 해소를 확인하고 GitHub PR에서 병합한다. 병합 후 작업 브랜치를 정리한다.
+- 긴급 상황에도 보호 규칙을 우회하지 않는다. 보호 설정 변경이 필요하면 이유와 복구 시점을 먼저 기록하고 별도 승인을 받는다.
