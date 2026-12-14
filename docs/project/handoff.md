@@ -15,7 +15,7 @@
 
 `MixPolicy`는 검증된 conservative mix와 측정 기반 auto가 같은 렌더 경로를 사용하는 경계다. auto는 float LUFS/true peak와 8kHz 스펙트럼·stereo 지표를 보고 component gain과 HP80/HP100만 추천하며 주관적인 음질 점수를 만들지 않는다. 현재 12 LU 상대 음량, 3 dB peak 여유, 저역 비중 0.08·centroid 150Hz 기준은 제한된 사용자 실파일 청취를 바탕으로 한 초기값이므로 장비명 분기 없이 더 많은 실파일로 calibration해야 한다.
 
-## 먼저 읽을 문서
+## 작업별 참고 문서
 
 1. [제품 컨셉](../product/concept.md): 제품 범위와 안전 정책
 2. [아키텍처](../design/architecture.md): 알고리즘, 모듈 경계, 불변식
@@ -136,7 +136,7 @@ uv sync
 uv run pytest tests/unit -q
 ```
 
-동작을 바꿀 때는 관련 테스트 파일에서 의도한 실패를 확인한 뒤 구현한다. 문서만 바꾸면 diff·링크·명령을 실제 코드와 대조한다. 완료 시 전체 검사, 벤치 필요 여부, 비밀정보·미디어 추적 여부, 문서 갱신 여부를 확인한 뒤 작업 브랜치 PR을 만든다. `main` 직접 commit/push/merge는 금지하며 Unit Tests, Synthetic FFmpeg E2E, Quality 통과 후 GitHub PR에서 병합한다.
+동작을 바꿀 때는 관련 테스트 파일에서 의도한 실패를 확인한 뒤 구현한다. 문서만 바꾸면 diff·링크·명령을 실제 코드와 대조한다. 완료 시 전체 검사, 벤치 필요 여부, 비밀정보·미디어 추적 여부, 문서 갱신 여부를 확인한 뒤 작업 브랜치 PR을 만든다. `main` 직접 commit/push/merge는 금지하며 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과 후 GitHub PR에서 병합한다.
 
 ## 배포·전역 설치 인수인계
 

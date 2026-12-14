@@ -37,7 +37,7 @@
 
 렌더 필터에 고정 `scale`, `pad`, `crop`, 배경 `overlay`를 추가하지 않는다. 세로 영상은 세로 픽셀 배열로 출력하고, 가로·세로 모두 원본 표시 해상도를 보존한다. 고정 `-r`을 추가하지 않고 `-fps_mode:v passthrough`를 유지한다. JSON 필드와 상태값은 번역하지 않고 `reason`만 `ko/en`으로 직렬화하며 CLI 기본값은 `ko`다.
 
-`analyze`는 전체 일치가 실패한 영상의 부분 구간까지 기본 진단하고 `--full-only`에서만 부분 탐색을 생략한다. 전체 일치가 성공하면 부분 탐색을 추가 실행하지 않는다. `process --mode fallback`은 일치 구간에 레코더음을 쓰고 나머지 구간에 카메라음을 쓴다. 승인 구간은 영상 타임라인에서 정렬되고 겹치지 않아야 하며, 기본 50ms crossfade로 경계 클릭을 완화한다. JSON 리포트 v2는 `partial`, `coverage_ratio`, `segments`를 제공한다.
+`analyze`는 전체 일치가 실패한 영상의 부분 구간까지 기본 진단하고 `--full-only`에서만 부분 탐색을 생략한다. 전체 일치가 성공하면 부분 탐색을 추가 실행하지 않는다. `process --mode fallback`은 일치 구간에 레코더음을 쓰고 나머지 구간에 카메라음을 쓴다. 승인 구간은 영상 타임라인에서 정렬되고 겹치지 않아야 하며, 기본 50ms crossfade로 경계 클릭을 완화한다. 부분 매칭은 `partial`, `coverage_ratio`, `segments`를 보존한다. 출력 버전과 필드별 호환성은 [리포트 구현](recordersync/report.py)과 버전별 스키마를 대조한다.
 
 사람용 `analyze` 마지막에는 배치 전체의 권장 `process` 명령을 셸 형식으로 표시하고, `analyze --json`과 분석 `--report`에는 같은 명령을 `recommended_command` argv 배열로 제공한다. fallback 추천 명령은 `--recommended-only`로 안전 기준을 통과한 부분 매칭만 렌더한다. 이 추천은 렌더를 자동 실행하거나 사용자가 명시한 process 모드를 바꾸지 않는다. 분석 `--report`를 지정하면 추천 명령에 `--analysis-report`를 포함해 디코딩과 매칭을 반복하지 않는다. stdout JSON은 재사용 계획으로 간주하지 않는다.
 
@@ -48,5 +48,5 @@
 - 정책 변경은 I/O와 분리해 관련 단위 테스트에서 의도한 실패를 먼저 확인하고 최소 구현 후 다시 검증한다. 문서 변경은 diff와 링크, 언급한 명령·계약의 실제 동작을 대조한다. 변동하는 테스트 수나 커버리지는 지침에 고정하지 않는다.
 - `bash scripts/check.sh`로 Ruff, strict mypy, 문서 링크·버전, 단위 테스트, 의존성 감사와 패키지 빌드를 확인한다. 알고리즘 변경은 전체 테스트와 `uv run python scripts/benchmark_matcher.py`도 실행한다.
 - 실제 CLI·코덱 경계는 `bash scripts/test-e2e.sh`로 검증한다. 임시 디렉터리의 고정 seed 합성 미디어만 사용하고 사용자 파일과 네트워크에 접근하지 않는다.
-- PR에는 변경 이유와 검증 근거, 관련 성능·데이터 안전 영향과 남은 위험을 기록한다. 최신 main 기준 Unit Tests, Synthetic FFmpeg E2E, Quality 통과와 리뷰 대화 해소를 확인하고 GitHub PR에서 병합한다. 병합 후 작업 브랜치를 정리한다.
+- PR에는 변경 이유와 검증 근거, 관련 성능·데이터 안전 영향과 남은 위험을 기록한다. 최신 main 기준 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과와 리뷰 대화 해소를 확인하고 GitHub PR에서 병합한다. 병합 후 작업 브랜치를 정리한다.
 - 긴급 상황에도 보호 규칙을 우회하지 않는다. 보호 설정 변경이 필요하면 이유와 복구 시점을 먼저 기록하고 별도 승인을 받는다.
