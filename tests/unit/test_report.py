@@ -641,6 +641,10 @@ def test_매칭_리포트는_렌더_계획_검증_사유를_번역한다() -> No
     [
         ("Output path is an existing directory", "출력 경로에 같은 이름의 폴더가 있습니다."),
         ("Output directory must be a folder", "출력 폴더 경로에 폴더가 아닌 파일이 있습니다."),
+        (
+            "Output path must not overwrite source recorder audio",
+            "출력 경로는 원본 레코더 오디오를 덮어쓸 수 없습니다.",
+        ),
     ],
 )
 def test_매칭_리포트는_출력_경로_거부_사유를_번역한다(reason: str, translated: str) -> None:

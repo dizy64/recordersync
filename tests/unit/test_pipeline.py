@@ -1074,6 +1074,28 @@ def test_파이프라인_처리는_출력_경로의_폴더를_영상별_오류�
     assert (output_dir / "clip.mp4").is_dir()
 
 
+def test_파이프라인_처리는_레코더_오디오와_같은_파일인_출력을_렌더하지_않는다(tmp_path: Path) -> None:
+    # 오디오 폴더의 녹음 파일이 출력 폴더의 실제 파일을 가리키는 링크인 경우다.
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    recorded = output_dir / "clip.mp4"
+    recorded.write_bytes(b"recorder audio")
+    chunk = tmp_path / "audio" / "REC001.WAV"
+    chunk.parent.mkdir()
+    chunk.symlink_to(recorded)
+    template = _bundle_for(tmp_path / "video" / "clip.mov")
+    session = RecordingSession("session-001", (AudioChunk(chunk, 30, 48_000, 2, "pcm_s24le", None),))
+    bundle = replace(template, sessions=(session,))
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].reason == "Output path must not overwrite source recorder audio"
+    assert chunk.read_bytes() == b"recorder audio"
+
+
 def test_파이프라인_처리는_잘못된_출력_접두사를_영상별_오류로_남긴다(tmp_path: Path) -> None:
     bundle = _bundle_for(tmp_path / "clip.mov")
     renderer = MagicMock(spec=FFmpegRenderer)

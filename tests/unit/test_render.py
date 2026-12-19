@@ -1106,6 +1106,28 @@ def test_렌더러는_렌더_중_출력_경로에_생긴_폴더를_영상별_오
     assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
 
 
+def test_렌더러는_레코더_오디오와_같은_파일인_출력을_교체하지_않는다(tmp_path: Path) -> None:
+    # 오디오 폴더의 녹음 파일이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라진다.
+    output = tmp_path / "out" / "clip.mp4"
+    output.parent.mkdir()
+    output.write_bytes(b"recorder audio")
+    chunk = tmp_path / "audio" / "REC001.WAV"
+    chunk.parent.mkdir()
+    chunk.symlink_to(output)
+    session = RecordingSession("session-001", (AudioChunk(chunk, 60, 48_000, 2, "pcm_s24le", None),))
+    plan = RenderPlan(_video(), session, output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output path must not overwrite source recorder audio"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert chunk.read_bytes() == b"recorder audio"
+
+
 def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용한다() -> None:
     second_session = RecordingSession(
         "session-002",

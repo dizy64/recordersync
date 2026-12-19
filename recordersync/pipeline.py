@@ -28,7 +28,7 @@ from recordersync.render import (
     MixPolicy,
     RenderedOutput,
     RenderMode,
-    SourceVideoIndex,
+    SourceMediaIndex,
     build_render_plan,
     output_target_reason,
     resolve_output_path,
@@ -67,10 +67,11 @@ class AnalysisBundle:
             )
         )
 
-    def source_index(self) -> SourceVideoIndex:
-        """probe에 실패한 영상까지 포함한 배치 원본의 보호 기준. 호출할 때의 파일 상태를 읽는다."""
-        return SourceVideoIndex.from_paths(
-            dict.fromkeys((*(match.video_path for match in self.matches), *(video.path for video in self.videos)))
+    def source_index(self) -> SourceMediaIndex:
+        """probe에 실패한 영상과 레코더 오디오까지 포함한 배치 원본의 보호 기준. 호출할 때의 파일 상태를 읽는다."""
+        return SourceMediaIndex.from_paths(
+            dict.fromkeys((*(match.video_path for match in self.matches), *(video.path for video in self.videos))),
+            dict.fromkeys(chunk.path for session in self.sessions for chunk in session.chunks),
         )
 
 
@@ -156,7 +157,7 @@ def missing_render_metadata(match: AudioMatch) -> AudioMatch:
 def plan_output_path(
     match: AudioMatch,
     output_dir: Path,
-    sources: SourceVideoIndex,
+    sources: SourceMediaIndex,
     *,
     output_prefix: str = "",
     output_suffix: str = "",
@@ -164,7 +165,7 @@ def plan_output_path(
     """dry-run과 process가 공유하는 출력 경로 판정.
 
     출력이 원본을 교체하게 되면(같은 폴더의 clip.mov 출력과 원본 clip.mp4, 대소문자를 구분하지 않는
-    파일 시스템의 CLIP.MP4, 분석 뒤 원본 폴더에 추가된 영상 등) `--overwrite`여도
+    파일 시스템의 CLIP.MP4, 분석 뒤 원본 폴더에 추가된 영상, 출력 자리를 가리키는 녹음 조각 등) `--overwrite`여도
     렌더 전에 오류로 남긴다. 출력 자리의 폴더처럼 렌더 결과를 옮길 수 없는 위치도 영상별 오류로 남긴다.
     """
     output_path = resolve_output_path(match.video_path, output_dir, prefix=output_prefix, suffix=output_suffix)
@@ -309,7 +310,7 @@ class RecorderSyncPipeline:
         video: VideoInfo,
         sessions: dict[str, RecordingSession],
         output_dir: Path,
-        sources: SourceVideoIndex,
+        sources: SourceMediaIndex,
         options: _ProcessOptions,
     ) -> _ProcessedMatch:
         planned_match, video_processing = plan_video_processing(match, video, options.video_mode)

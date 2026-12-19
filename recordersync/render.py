@@ -236,50 +236,71 @@ def validate_output_affix(value: str) -> str:
 
 
 SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
+SOURCE_AUDIO_OVERWRITE_REASON = "Output path must not overwrite source recorder audio"
 OUTPUT_DIRECTORY_REASON = "Output path is an existing directory"
 OUTPUT_PARENT_REASON = "Output directory must be a folder"
 
 
 @dataclass(frozen=True, slots=True)
-class SourceVideoIndex:
-    """출력이 원본 영상을 교체하는지 판정하는 원본 파일·폴더 식별자.
+class SourceMediaIndex:
+    """출력이 원본 영상이나 레코더 오디오를 교체하는지 판정하는 원본 파일·폴더 식별자.
 
     영상 탐색은 원본 폴더 바로 아래만 보므로 그 폴더에 이미 있는 지원 영상은 모두 원본이다.
     그래서 같은 이름, 대소문자만 다른 이름(`CLIP.MP4`), 배치의 다른 원본, 분석 리포트를
     재사용하는 동안이나 렌더 중에 추가된 원본을 한 기준으로 막는다. 다른 폴더의 하드 링크는
     원자 교체가 원본 데이터를 바꾸지 않지만 같은 파일이므로 보수적으로 거부한다.
-    출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만든다.
+    레코더 오디오는 파일만 보호하고 폴더는 보호하지 않는다. 출력은 항상 `.mp4`라 오디오 탐색 대상이 아니기
+    때문이다. 다만 녹음 조각이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라지므로
+    식별자로 비교한다. 출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만든다.
     """
 
-    paths: frozenset[Path]
-    file_ids: frozenset[tuple[int, int]]
-    directory_ids: frozenset[tuple[int, int]]
+    video_paths: frozenset[Path]
+    video_file_ids: frozenset[tuple[int, int]]
+    video_directory_ids: frozenset[tuple[int, int]]
+    audio_paths: frozenset[Path] = frozenset()
+    audio_file_ids: frozenset[tuple[int, int]] = frozenset()
 
     @classmethod
-    def from_paths(cls, source_paths: Iterable[Path]) -> SourceVideoIndex:
-        discovered = tuple(source_paths)
-        file_ids = (file_identity(path) for path in discovered)
+    def from_paths(cls, video_paths: Iterable[Path], audio_paths: Iterable[Path] = ()) -> SourceMediaIndex:
+        videos = tuple(video_paths)
+        audios = tuple(audio_paths)
         # 링크 대상이 아니라 영상이 발견된 폴더를 보호한다.
-        directory_ids = (file_identity(directory) for directory in {path.parent for path in discovered})
+        directory_ids = (file_identity(directory) for directory in {path.parent for path in videos})
         return cls(
-            frozenset(path.resolve() for path in discovered),
-            frozenset(file_id for file_id in file_ids if file_id is not None),
+            frozenset(path.resolve() for path in videos),
+            _existing_identities(videos),
             frozenset(directory_id for directory_id in directory_ids if directory_id is not None),
+            frozenset(path.resolve() for path in audios),
+            _existing_identities(audios),
         )
 
-    def protects(self, output_path: Path) -> bool:
-        if output_path.resolve() in self.paths:
-            return True
+    def overwrite_reason(self, output_path: Path) -> str | None:
+        """output_path가 원본을 교체하게 되면 그 사유를, 아니면 None을 돌려준다."""
+
+        resolved = output_path.resolve()
+        if resolved in self.video_paths:
+            return SOURCE_OVERWRITE_REASON
+        if resolved in self.audio_paths:
+            return SOURCE_AUDIO_OVERWRITE_REASON
         # 조회할 수 없는 출력은 교체할 기존 파일이 없거나, 상위 폴더에 접근할 수 없어 렌더도 그 위치에 쓰지 못한다.
         output_id = file_identity(output_path)
         if output_id is None:
-            return False
-        if output_id in self.file_ids:
-            return True
-        return (
+            return None
+        if output_id in self.video_file_ids:
+            return SOURCE_OVERWRITE_REASON
+        if output_id in self.audio_file_ids:
+            return SOURCE_AUDIO_OVERWRITE_REASON
+        if (
             output_path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
-            and file_identity(output_path.parent) in self.directory_ids
-        )
+            and file_identity(output_path.parent) in self.video_directory_ids
+        ):
+            return SOURCE_OVERWRITE_REASON
+        return None
+
+
+def _existing_identities(paths: Iterable[Path]) -> frozenset[tuple[int, int]]:
+    identities = (file_identity(path) for path in paths)
+    return frozenset(identity for identity in identities if identity is not None)
 
 
 def output_location_reason(output_path: Path) -> str | None:
@@ -310,12 +331,10 @@ def output_location_reason(output_path: Path) -> str | None:
     return None
 
 
-def output_target_reason(output_path: Path, sources: SourceVideoIndex) -> str | None:
+def output_target_reason(output_path: Path, sources: SourceMediaIndex) -> str | None:
     """원본 보호를 먼저 보고, 그다음 출력 위치를 본다."""
 
-    if sources.protects(output_path):
-        return SOURCE_OVERWRITE_REASON
-    return output_location_reason(output_path)
+    return sources.overwrite_reason(output_path) or output_location_reason(output_path)
 
 
 def resolve_output_path(
@@ -950,7 +969,7 @@ class FFmpegAudioAnalyzer:
         )
 
 
-def _raise_for_output_target(output_path: Path, sources: SourceVideoIndex) -> None:
+def _raise_for_output_target(output_path: Path, sources: SourceMediaIndex) -> None:
     reason = output_target_reason(output_path, sources)
     if reason is not None:
         raise ValueError(reason)
@@ -975,7 +994,10 @@ class FFmpegRenderer:
         return self.render_with_report(plan).output_path
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
-        sources = SourceVideoIndex.from_paths((plan.video.path,))
+        sources = SourceMediaIndex.from_paths(
+            (plan.video.path,),
+            dict.fromkeys(chunk.path for segment in plan.resolved_segments for chunk in segment.session.chunks),
+        )
         _raise_for_output_target(plan.output_path, sources)
         if plan.output_path.exists() and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
