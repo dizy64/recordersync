@@ -126,6 +126,52 @@ class RenderSegment:
 
 
 @dataclass(frozen=True, slots=True)
+class _ExternalPlacement:
+    """출력 타임라인에 놓을 외부 녹음 위치.
+
+    구간 시각은 매칭 기준인 카메라 오디오 첫 샘플 기준이고, 출력 0초는 입력 컨테이너 시작이다.
+    """
+
+    segment: RenderSegment
+    output_start_seconds: float
+    seek_seconds: float
+    lead_silence_seconds: float
+    duration_seconds: float
+
+    @property
+    def output_end_seconds(self) -> float:
+        return self.output_start_seconds + self.duration_seconds
+
+
+def _place_external(segment: RenderSegment, audio_start_seconds: float) -> _ExternalPlacement:
+    if segment.video_start_seconds > 0 or audio_start_seconds == 0:
+        return _ExternalPlacement(
+            segment,
+            segment.video_start_seconds + audio_start_seconds,
+            segment.external_start_seconds,
+            0.0,
+            segment.duration_seconds,
+        )
+    # 카메라 오디오 첫 샘플부터 일치한 구간은 그보다 앞선 출력 구간도 외부 녹음으로 채운다.
+    # 앞당길 녹음이 모자라면 그만큼 무음으로 시작한다.
+    seek_seconds = segment.external_start_seconds - audio_start_seconds * segment.tempo_ratio
+    return _ExternalPlacement(
+        segment,
+        0.0,
+        max(0.0, seek_seconds),
+        max(0.0, -seek_seconds / segment.tempo_ratio),
+        segment.duration_seconds + audio_start_seconds,
+    )
+
+
+def delay_filter(seconds: float) -> str:
+    # atempo 뒤에서는 adelay가 앞에 내보내는 무음 프레임에 시각이 없어 뒤의 apad·atrim이 이를 버린다.
+    # 디코더 뒤에서는 무음이 출력 0초가 아니라 첫 입력 시각부터 놓여 절대 시각 자르기가 어긋난다.
+    # 두 경우 모두 샘플 수로 시각을 다시 매겨 무음을 출력 0초부터 요청한 길이만큼 둔다.
+    return f"adelay=delays={format_ffmpeg_number(seconds * 1000)}:all=1,asetpts=N/SR/TB"
+
+
+@dataclass(frozen=True, slots=True)
 class RenderPlan:
     """한 영상에 승인된 외부 오디오 구간을 적용하는 불변 계획."""
 
@@ -216,6 +262,10 @@ class RenderPlan:
                 self.tempo_ratio,
             ),
         )
+
+    @property
+    def external_placements(self) -> tuple[_ExternalPlacement, ...]:
+        return tuple(_place_external(segment, self.video.audio_start_seconds) for segment in self.resolved_segments)
 
 
 def _escape_concat_path(path: Path) -> str:
@@ -534,6 +584,7 @@ class FFmpegCommandBuilder:
         plan: RenderPlan,
         *,
         include_component_volume: bool,
+        lead_silence_seconds: float,
     ) -> str:
         filters: list[str] = []
         if include_component_volume:
@@ -544,6 +595,8 @@ class FFmpegCommandBuilder:
         channel_filter: str | None
         if plan.mode is RenderMode.MIX:
             filters.append("aresample=48000")
+        if lead_silence_seconds > 0:
+            filters.append(delay_filter(lead_silence_seconds))
         filters.extend(
             (
                 "apad",
@@ -565,10 +618,11 @@ class FFmpegCommandBuilder:
         channel_filter = (
             "pan=stereo|c0=c0|c1=c0" if plan.video.audio_channels == 1 else "aformat=channel_layouts=stereo"
         )
-        return ",".join(
+        filters = [f"volume={format_ffmpeg_number(plan.camera_audio_volume)}", "aresample=48000"]
+        if plan.video.audio_start_seconds > 0:
+            filters.append(delay_filter(plan.video.audio_start_seconds))
+        filters.extend(
             (
-                f"volume={format_ffmpeg_number(plan.camera_audio_volume)}",
-                "aresample=48000",
                 "apad",
                 f"atrim=duration={format_ffmpeg_number(plan.video.duration_seconds)}",
                 "asetpts=PTS-STARTPTS",
@@ -576,6 +630,7 @@ class FFmpegCommandBuilder:
                 "aformat=sample_fmts=fltp",
             )
         )
+        return ",".join(filters)
 
     def build(
         self,
@@ -588,12 +643,17 @@ class FFmpegCommandBuilder:
         if copy_video and software_fallback:
             raise ValueError("video stream copy has no software fallback")
         filters = [] if copy_video else _video_filter(plan.video)
-        segments = plan.resolved_segments
+        placements = plan.external_placements
         if plan.mode is RenderMode.FALLBACK:
-            fallback_filters, audio_label = self._fallback_audio_filters(plan, segments)
+            fallback_filters, audio_label = self._fallback_audio_filters(plan, placements)
             filters.extend(fallback_filters)
         else:
-            filters.append(f"[1:a:0]{self._external_audio_chain(plan, include_component_volume=True)}[external]")
+            external_chain = self._external_audio_chain(
+                plan,
+                include_component_volume=True,
+                lead_silence_seconds=placements[0].lead_silence_seconds,
+            )
+            filters.append(f"[1:a:0]{external_chain}[external]")
             audio_label = "[external]"
             if plan.mode is RenderMode.MIX:
                 filters.extend(
@@ -621,18 +681,18 @@ class FFmpegCommandBuilder:
             "-i",
             str(plan.video.path),
         ]
-        input_segments = segments if plan.mode is RenderMode.FALLBACK else segments[:1]
-        for segment in input_segments:
+        input_placements = placements if plan.mode is RenderMode.FALLBACK else placements[:1]
+        for placement in input_placements:
             command.extend(
                 [
                     "-ss",
-                    format_ffmpeg_number(segment.external_start_seconds),
+                    format_ffmpeg_number(placement.seek_seconds),
                     "-f",
                     "concat",
                     "-safe",
                     "0",
                     "-i",
-                    str(self._manifest_path(manifest_paths, segment.session.id)),
+                    str(self._manifest_path(manifest_paths, placement.segment.session.id)),
                 ]
             )
         command.extend(
@@ -695,7 +755,7 @@ class FFmpegCommandBuilder:
             raise ValueError("audio analysis requires audio_level_policy")
         if plan.mode not in {RenderMode.REPLACE, RenderMode.MIX}:
             raise ValueError("audio analysis requires replace or mix mode")
-        segment = plan.resolved_segments[0]
+        placement = plan.external_placements[0]
         command = [
             self.ffmpeg_path,
             "-hide_banner",
@@ -709,23 +769,22 @@ class FFmpegCommandBuilder:
         command.extend(
             [
                 "-ss",
-                format_ffmpeg_number(segment.external_start_seconds),
+                format_ffmpeg_number(placement.seek_seconds),
                 "-f",
                 "concat",
                 "-safe",
                 "0",
                 "-i",
-                str(self._manifest_path(manifest_paths, segment.session.id)),
+                str(self._manifest_path(manifest_paths, placement.segment.session.id)),
             ]
         )
         external_input = 1 if plan.mode is RenderMode.MIX else 0
-        analysis_filters = [
-            (
-                f"[{external_input}:a:0]"
-                f"{self._external_audio_chain(plan, include_component_volume=plan.mode is RenderMode.MIX)}"
-                "[external]"
-            )
-        ]
+        external_chain = self._external_audio_chain(
+            plan,
+            include_component_volume=plan.mode is RenderMode.MIX,
+            lead_silence_seconds=placement.lead_silence_seconds,
+        )
+        analysis_filters = [f"[{external_input}:a:0]{external_chain}[external]"]
         measured_input = "[external]"
         if plan.mode is RenderMode.MIX:
             analysis_filters.extend(
@@ -784,18 +843,21 @@ class FFmpegCommandBuilder:
     @staticmethod
     def _fallback_audio_filters(
         plan: RenderPlan,
-        segments: tuple[RenderSegment, ...],
+        placements: tuple[_ExternalPlacement, ...],
     ) -> tuple[list[str], str]:
-        if not segments:
+        if not placements:
             raise ValueError("fallback mode requires at least one render segment")
         fade = min(
             plan.crossfade_seconds,
-            min(segment.duration_seconds / 2 for segment in segments),
+            min(placement.segment.duration_seconds / 2 for placement in placements),
         )
         filters: list[str] = []
         labels: list[str] = []
         cursor = 0.0
         part_index = 0
+        audio_start = plan.video.audio_start_seconds
+        # 카메라음 구간은 출력 시각으로 자르므로 첫 샘플을 출력 시작 시각으로 옮긴 뒤 자른다.
+        camera_prefix = f"{delay_filter(audio_start)}," if audio_start > 0 else ""
 
         def add_camera(start: float, end: float) -> None:
             nonlocal part_index
@@ -803,33 +865,37 @@ class FFmpegCommandBuilder:
                 return
             label = f"part{part_index}"
             filters.append(
-                f"[0:a:0]atrim=start={format_ffmpeg_number(start)}:end={format_ffmpeg_number(end)},"
+                f"[0:a:0]{camera_prefix}atrim=start={format_ffmpeg_number(start)}:end={format_ffmpeg_number(end)},"
                 "asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                 f"volume={format_ffmpeg_number(plan.camera_audio_volume)}[{label}]"
             )
             labels.append(f"[{label}]")
             part_index += 1
 
-        for segment_index, segment in enumerate(segments, start=1):
-            if segment.video_start_seconds > cursor or segment_index > 1:
+        for segment_index, placement in enumerate(placements, start=1):
+            if placement.output_start_seconds > cursor or segment_index > 1:
                 camera_start = max(0.0, cursor - (fade if segment_index > 1 else 0.0))
                 camera_end = min(
                     plan.video.duration_seconds,
-                    segment.video_start_seconds + fade,
+                    placement.output_start_seconds + fade,
                 )
                 add_camera(camera_start, camera_end)
 
             label = f"part{part_index}"
+            lead_filter = (
+                f"{delay_filter(placement.lead_silence_seconds)}," if placement.lead_silence_seconds > 0 else ""
+            )
             filters.append(
                 f"[{segment_index}:a:0]volume={format_ffmpeg_number(plan.external_audio_volume)},"
                 "aresample=48000,aformat=channel_layouts=stereo,"
-                f"atempo={format_ffmpeg_number(segment.tempo_ratio)},"
-                f"atrim=duration={format_ffmpeg_number(segment.duration_seconds)},"
+                f"atempo={format_ffmpeg_number(placement.segment.tempo_ratio)},"
+                f"{lead_filter}"
+                f"atrim=duration={format_ffmpeg_number(placement.duration_seconds)},"
                 f"asetpts=PTS-STARTPTS[{label}]"
             )
             labels.append(f"[{label}]")
             part_index += 1
-            cursor = segment.video_end_seconds
+            cursor = placement.output_end_seconds
 
         if cursor < plan.video.duration_seconds:
             add_camera(max(0.0, cursor - fade), plan.video.duration_seconds)

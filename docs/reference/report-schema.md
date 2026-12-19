@@ -2,9 +2,9 @@
 
 ## 버전 정책
 
-현재 `version`은 `4`다. v2는 `partial` 상태와 다중 `segments`, `coverage_ratio`를 추가했고, v3는 auto mix의 `mix_recommendation`을, v4는 process 결과의 `video_processing`과 분석 재사용 입력의 영상 스트림 메타데이터를 추가한다. 스키마가 알 수 없는 필드를 거부하므로 새 필드를 추가할 때도 REPORT_VERSION 증가와 이전 스키마 보존이 필요하다.
+현재 `version`은 `5`다. v2는 `partial` 상태와 다중 `segments`, `coverage_ratio`를 추가했고, v3는 auto mix의 `mix_recommendation`을, v4는 process 결과의 `video_processing`과 분석 재사용 입력의 영상 스트림 메타데이터를, v5는 분석 재사용 입력 영상의 `audio_start_seconds`를 추가한다. 스키마가 알 수 없는 필드를 거부하므로 새 필드를 추가할 때도 REPORT_VERSION 증가와 이전 스키마 보존이 필요하다.
 
-기계 판독 가능한 현재 Draft 2020-12 스키마는 [recordersync-report-v4.schema.json](../../schemas/recordersync-report-v4.schema.json)이다. wheel에는 `recordersync/schemas/recordersync-report-v4.schema.json` 경로로도 포함되며, [v3 스키마](../../schemas/recordersync-report-v3.schema.json)와 [v2 스키마](../../schemas/recordersync-report-v2.schema.json)도 이전 계약 그대로 보존한다. 스키마는 필수 필드, 타입, enum, null 가능성, 수치 범위와 알 수 없는 필드를 검증한다. summary 합계, 구간 정렬·겹침, 세션 참조, 입력 파일 지문 같은 교차 필드·파일 시스템 불변식은 각각 도메인 모델과 `process --analysis-report` 런타임 검증의 책임이다.
+기계 판독 가능한 현재 Draft 2020-12 스키마는 [recordersync-report-v5.schema.json](../../schemas/recordersync-report-v5.schema.json)이다. wheel에는 `recordersync/schemas/recordersync-report-v5.schema.json` 경로로도 포함되며, [v4 스키마](../../schemas/recordersync-report-v4.schema.json), [v3 스키마](../../schemas/recordersync-report-v3.schema.json), [v2 스키마](../../schemas/recordersync-report-v2.schema.json)도 이전 계약 그대로 보존한다. 스키마는 필수 필드, 타입, enum, null 가능성, 수치 범위와 알 수 없는 필드를 검증한다. summary 합계, 구간 정렬·겹침, 세션 참조, 입력 파일 지문 같은 교차 필드·파일 시스템 불변식은 각각 도메인 모델과 `process --analysis-report` 런타임 검증의 책임이다.
 
 JSON 키와 `status` 값은 번역하지 않는다. `reason`, `recommendation_reason`, `video_processing.reason`만 `language`에 따라 한국어 또는 영어로 직렬화한다. CLI 기본값은 `ko`이며 `--report-language en`으로 바꿀 수 있다. 소비자는 표시 문구로 분기하지 말고 `status`, `recommended_mode`, `video_processing.method`·`reason_code`, 수치 필드를 사용한다.
 
@@ -23,7 +23,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-schema = json.loads(Path("schemas/recordersync-report-v4.schema.json").read_text(encoding="utf-8"))
+schema = json.loads(Path("schemas/recordersync-report-v5.schema.json").read_text(encoding="utf-8"))
 report = json.loads(Path("recordersync-report.json").read_text(encoding="utf-8"))
 Draft202012Validator(schema).validate(report)
 PY
@@ -46,11 +46,11 @@ PY
 
 ## analysis_inputs
 
-`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `3`이다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 0도가 아니거나 해석할 수 없는 rotate 태그가 있는지를 나타낸다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
+`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `4`다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 0도가 아니거나 해석할 수 없는 rotate 태그가 있는지를 나타낸다. v4는 카메라 오디오 첫 샘플이 입력 컨테이너 시작보다 늦은 초인 `audio_start_seconds`를 필수로 추가했다. 오디오가 없거나 시작 시각을 알 수 없는 원본은 0이며, 영상의 `duration_seconds`(컨테이너 길이) 이상인 값은 잘못된 메타데이터로 거부한다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
 
-입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 지문은 path·size·mtime만 확인하고 probe 메타데이터와 매칭 결과는 다시 계산하지 않으므로, 분석 리포트는 사용자가 직접 만든 신뢰 입력으로 다룬다. 계획 버전 2로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터가 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 파일로 지정할 수도 없다. 대소문자만 다른 경로와 하드 링크도 같은 파일로 본다.
+입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 지문은 path·size·mtime만 확인하고 probe 메타데이터와 매칭 결과는 다시 계산하지 않으므로, 분석 리포트는 사용자가 직접 만든 신뢰 입력으로 다룬다. 계획 버전 3 이하로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터나 카메라 오디오 시작 시각이 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 파일로 지정할 수도 없다. 대소문자만 다른 경로와 하드 링크도 같은 파일로 본다.
 
-`process --analysis-report`는 배포 wheel에 포함된 v4 JSON Schema로 전체 문서와 `analysis_inputs`의 필드 집합·필수값·수치 범위·RFC 3339 `date-time` 형식을 먼저 검증한다. unknown 필드나 유한하지 않은 JSON 수치는 거부하며, 스키마 검증 후 실제 파일의 path·size·mtime 지문을 확인한다.
+`process --analysis-report`는 배포 wheel에 포함된 v5 JSON Schema로 전체 문서와 `analysis_inputs`의 필드 집합·필수값·수치 범위·RFC 3339 `date-time` 형식을 먼저 검증한다. unknown 필드나 유한하지 않은 JSON 수치는 거부하며, 스키마 검증 후 실제 파일의 path·size·mtime 지문을 확인한다.
 
 ## audio_sessions
 
@@ -85,6 +85,8 @@ PY
 | `audio_levels` | object/생략 | 음량 안전 모드의 정책, 입력 측정, static gain 판정, 최종 AAC 검증 |
 | `mix_recommendation` | object/생략 | auto mix의 두 원본 측정값, 추천 component 정책, 추천·적용·오류 상태 |
 | `video_processing` | object/생략 | process에서 렌더 대상인 영상의 요청 영상 모드, 실제 처리 방식, 사유 |
+
+`external_start_seconds`와 `segments`의 영상 시각은 카메라 오디오 첫 샘플을 0초로 둔 매칭 시각이다. 카메라 오디오가 입력 컨테이너 시작보다 늦게 시작하면 렌더는 그 차이인 `audio_start_seconds`만큼 외부 녹음을 늦춰 배치한다. 이 차이는 분석 `--report`의 `analysis_inputs`에만 기록한다.
 
 `matched`와 `partial` 분석 결과는 `output`이 null일 수 있다. 부분 일치의 실제 위치와 구간별 drift는 최상위 호환 필드가 아니라 항상 `segments`를 사용한다. `process --mode fallback --dry-run`은 렌더하지 않아도 부분 일치에 예상 output을 넣는다. `error`의 duration은 probe 단계 실패 시 0일 수 있다. v1 소비자는 새 상태를 알 수 없으므로 v2를 명시적으로 지원해야 한다.
 
@@ -161,7 +163,7 @@ mix의 `input.codec` 값 `float_mix`는 실제 codec 이름이 아니라 카메�
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "language": "ko",
   "created_at": "2026-07-17T00:00:00+00:00",
   "summary": {

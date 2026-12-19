@@ -20,6 +20,7 @@ from recordersync.render import (
     RenderMode,
     RenderPlan,
     build_concat_manifest,
+    delay_filter,
     format_ffmpeg_number,
 )
 
@@ -324,13 +325,16 @@ class FFmpegMixAnalyzer:
                 raise ValueError("automatic mix analysis supports mono or stereo camera audio")
             input_arguments = ["-i", str(plan.video.path)]
             source_chain = ""
+            delay_chain = ""
         else:
             channels = plan.session.chunks[0].channels
             if channels not in {1, 2}:
                 raise ValueError("automatic mix analysis supports mono or stereo recorder audio")
+            # 렌더와 같은 녹음 구간을 측정한다. 카메라음은 렌더와 같은 샘플을 쓰고 앞 무음 위치만 달라 그대로 둔다.
+            placement = plan.external_placements[0]
             input_arguments = [
                 "-ss",
-                format_ffmpeg_number(plan.external_start_seconds),
+                format_ffmpeg_number(placement.seek_seconds),
                 "-f",
                 "concat",
                 "-safe",
@@ -339,11 +343,14 @@ class FFmpegMixAnalyzer:
                 str(manifest_path),
             ]
             source_chain = f"atempo={format_ffmpeg_number(plan.tempo_ratio)},"
+            lead_silence = placement.lead_silence_seconds
+            delay_chain = f"{delay_filter(lead_silence)}," if lead_silence > 0 else ""
         channel_layout = "mono" if channels == 1 else "stereo"
         meter_channel_filter = "pan=stereo|c0=c0|c1=c0," if channels == 1 else ""
         spectral_selection = _spectral_selection_filter(plan.video.duration_seconds)
         filters = (
-            f"[0:a:0]{source_chain}aresample=48000,apad,atrim=duration={format_ffmpeg_number(plan.video.duration_seconds)},"
+            f"[0:a:0]{source_chain}aresample=48000,{delay_chain}apad,"
+            f"atrim=duration={format_ffmpeg_number(plan.video.duration_seconds)},"
             f"asetpts=PTS-STARTPTS,aformat=channel_layouts={channel_layout},aformat=sample_fmts=fltp,"
             "asplit=2[meter_input][spectral_input];"
             f"[meter_input]{meter_channel_filter}ebur128=peak=sample+true:framelog=quiet[metered];"

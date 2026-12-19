@@ -165,6 +165,12 @@ FFmpeg 기본 autorotate가 스마트폰의 display matrix를 실제 픽셀 방�
 
 고정 `-r` 대신 `-fps_mode:v passthrough`를 사용한다. 따라서 24/25/30/60fps와 스마트폰 VFR의 프레임 타임스탬프를 임의 CFR로 변환하지 않는다. 오디오의 drift 보정과 출력 길이 제한은 기존 `atempo`, `atrim` 정책을 그대로 적용한다.
 
+### 카메라 오디오 시작 시각
+
+특징 추출은 카메라 오디오를 첫 디코딩 샘플부터 읽으므로 매칭의 영상 0초는 카메라 오디오 첫 샘플이다. FFmpeg는 입력 시각에서 컨테이너 시작(ffprobe `format.start_time`)을 빼므로 출력 0초는 가장 먼저 시작하는 스트림이다. 카메라 오디오가 영상보다 늦게 시작하면 두 기준이 오디오 스트림 `start_time`과 컨테이너 시작의 차이인 `audio_start_seconds`만큼 어긋난다. 오디오가 먼저 시작하거나 함께 시작하면 차이는 0이다.
+
+렌더는 외부 녹음과 mix·fallback의 카메라음을 이 차이만큼 늦춰 배치한다. 카메라 오디오 첫 샘플부터 일치한 구간은 그 앞의 출력 구간도 외부 녹음으로 채우도록 녹음을 그만큼 앞선 위치부터 읽고, 앞당길 녹음이 없으면 모자란 시간만 무음으로 시작한다. fallback의 부분 구간과 카메라음 구간은 출력 시각으로 옮겨 자른다. `atempo` 뒤에서는 `adelay`가 앞에 내보내는 무음 프레임에 시각이 없어 뒤의 `apad`·`atrim`이 이를 버리고, 디코더 뒤에서는 무음이 첫 입력 시각부터 놓여 절대 시각 자르기가 어긋나므로, 지연 뒤에는 샘플 수로 시각을 다시 매긴다. replace·mix 음량 안전 분석과 `--mix-profile auto`의 외부 녹음 분석도 같은 위치부터 읽으며, 차이가 0이면 FFmpeg 명령은 이전과 같다. MOV·MP4에서 ffprobe 오디오 `start_time`은 edit list를 반영한 첫 디코딩 샘플의 시각(priming을 건너뛰지 않는 원본은 priming 샘플 포함)이므로 매칭과 렌더가 같은 기준을 쓰고 priming 길이를 따로 보정하지 않는다. 시작 시각을 밝히지 않는 원본은 차이를 0으로 본다. 컨테이너 길이는 오디오 끝까지 포함하므로, 카메라 오디오가 영상 스트림의 시작 시각과 길이로 구한 마지막 프레임 뒤에서 시작하면 화면에 맞출 녹음이 없다고 보고 보정 없이 그 영상을 `error`로 남긴다. 영상 스트림의 시작 시각이나 길이를 밝히지 않는 원본은 차이가 컨테이너 길이 이상일 때만 거부한다. MKV·WebM은 ffprobe가 영상 스트림 길이를 주지 않으므로 이 경우에 해당한다.
+
 외부 오디오는 `--external-audio-volume`을 `volume` 필터에 먼저 적용한다. `mix`의 conservative 기본은 카메라 1.0, 외부 `10^(-12/20)`, 외부 HP80이다. mono 입력은 카메라와 외부 모두 추가 gain 없이 dual-mono로 만들고 stereo 입력은 그대로 유지한 뒤 `amix normalize=0`으로 합산한다. 3채널 이상인 카메라나 외부 입력은 승인 없는 downmix를 피하기 위해 렌더 전에 거부한다. 두 볼륨과 HPF는 사용자가 덮어쓸 수 있으며, `--external-highpass-hz 0`은 HPF를 해제한다. 이 네 구성값과 최종 음량 계약은 불변 `MixPolicy`로 묶는다.
 
 `--mix-profile auto`는 매칭된 카메라와 외부 구간을 component gain과 HPF 적용 전 독립적으로 `fltp` 디코딩한다. 48kHz float 경로의 EBU R128에서 전체 구간의 integrated loudness, LRA, sample peak, true peak를 측정하고, 같은 디코딩 결과의 8kHz float PCM에서 160Hz 이하 에너지 비중, spectral centroid, stereo correlation, Side/Mid 에너지 비를 계산한다. 120초를 넘는 입력은 8kHz branch에서 시간축에 균등 배치한 12개 10초 대표 구간만 이어 분석해 raw stereo PCM을 약 7.7MB 이하로 제한한다. 최종 stereo mix에서 mono 입력은 gain 없이 dual-mono로 배치되므로 EBU R128 branch도 같은 dual-mono 조건으로 측정하고 스펙트럼·채널 표시는 원본 mono를 유지한다. 외부 integrated loudness를 카메라보다 12 LU 낮추는 gain과 외부 true peak에 카메라 대비 3 dB 여유를 두는 gain 중 더 큰 감쇠를 선택하며 0dB보다 큰 gain은 적용하지 않는다. 외부 저역 비중이 0.08 이상 높고 centroid가 150Hz 이상 낮을 때만 HP100을 선택하고 그 외에는 HP80을 유지한다. 추천 결과도 conservative와 같은 `MixPolicy`를 반환해 이후 합산·static gain·최종 AAC 검증 경로를 그대로 사용한다.
@@ -188,7 +194,7 @@ maximum_safe_gain_db = maximum_true_peak_dbtp - measured_true_peak_dbtp
 
 ## 리포트 버전과 국제화
 
-리포트 v4는 v2의 `partial` 상태, `coverage_ratio`, 시간순 `segments`, 처리 모드 추천과 v3의 auto mix `mix_recommendation`을 유지하고, process 결과에 영상별 `video_processing`을 추가한다. JSON 키, 상태, 수치 필드는 언어와 무관한 자동화 계약이다. `language`은 사람이 읽는 `reason`, `recommendation_reason`, `video_processing.reason`의 언어를 나타내며 `ko/en`만 지원한다. 번역은 직렬화 경계에서만 수행하므로 내부 매칭·오류 사유는 안정적인 영어 원문을 유지한다. 알 수 없는 FFmpeg 진단은 정보 손실을 막기 위해 번역하지 않는다.
+리포트 v5는 v2의 `partial` 상태, `coverage_ratio`, 시간순 `segments`, 처리 모드 추천, v3의 auto mix `mix_recommendation`, v4의 영상별 `video_processing`을 유지하고, 분석 재사용 입력에 카메라 오디오 시작 시각을 추가한다. JSON 키, 상태, 수치 필드는 언어와 무관한 자동화 계약이다. `language`은 사람이 읽는 `reason`, `recommendation_reason`, `video_processing.reason`의 언어를 나타내며 `ko/en`만 지원한다. 번역은 직렬화 경계에서만 수행하므로 내부 매칭·오류 사유는 안정적인 영어 원문을 유지한다. 알 수 없는 FFmpeg 진단은 정보 손실을 막기 위해 번역하지 않는다.
 
 ## 오류와 자동화 계약
 

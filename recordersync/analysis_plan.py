@@ -25,8 +25,8 @@ if TYPE_CHECKING:
     from recordersync.pipeline import AnalysisBundle
 
 
-ANALYSIS_INPUT_VERSION = 3
-_REPORT_SCHEMA_NAME = "recordersync-report-v4.schema.json"
+ANALYSIS_INPUT_VERSION = 4
+_REPORT_SCHEMA_NAME = "recordersync-report-v5.schema.json"
 
 
 def _fingerprint(path: Path) -> dict[str, object]:
@@ -65,6 +65,7 @@ def _video_payload(video: VideoInfo) -> dict[str, object]:
         "has_display_transform": video.has_display_transform,
         "color_primaries": video.color_primaries,
         "color_space": video.color_space,
+        "audio_start_seconds": video.audio_start_seconds,
     }
 
 
@@ -258,6 +259,7 @@ def _load_video(value: object, index: int) -> VideoInfo:
         has_display_transform=_boolean(payload.get("has_display_transform"), f"{field}.has_display_transform"),
         color_primaries=_optional_string(payload.get("color_primaries"), f"{field}.color_primaries"),
         color_space=_optional_string(payload.get("color_space"), f"{field}.color_space"),
+        audio_start_seconds=_number(payload.get("audio_start_seconds"), f"{field}.audio_start_seconds"),
     )
 
 
@@ -321,7 +323,8 @@ def load_analysis_report(path: Path, *, expected_video_dir: Path) -> AnalysisBun
     inputs = _mapping(raw_inputs, "analysis_inputs")
     version = _integer(inputs.get("version"), "analysis_inputs.version")
     if version != ANALYSIS_INPUT_VERSION:
-        # 이전 계획에는 영상 복사 판정에 필요한 probe 정보가 없다. 조용히 다시 probe하지 않고 재분석을 요구한다.
+        # 이전 계획에는 영상 복사 판정과 카메라 오디오 시작 보정에 필요한 probe 정보가 없다.
+        # 조용히 다시 probe하지 않고 재분석을 요구한다.
         raise ValueError(
             f"Unsupported analysis input version: {version}; run analyze again to create a reusable report"
         )

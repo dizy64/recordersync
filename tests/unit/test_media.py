@@ -16,6 +16,7 @@ import pytest
 from recordersync.media import (
     FFmpegTools,
     MediaError,
+    VideoInfo,
     discover_audio_files,
     discover_video_files,
     is_source_media_file,
@@ -163,6 +164,114 @@ def test_영상_분석은_display_matrix_유무로_화면_변환_필요_여부�
         info = FFmpegTools().probe_video(video)
 
     assert info.has_display_transform is expected
+
+
+@pytest.mark.parametrize(
+    ("container_start", "video_start", "audio_start", "expected"),
+    [
+        # AAC priming만큼 앞선 첫 샘플도 매칭이 0초로 보는 위치이므로 그대로 쓴다.
+        ("0.000000", "0.000000", "0.478667", 0.478667),
+        ("0.000000", "0.000000", "0.000000", 0.0),
+        # 오디오가 영상보다 먼저 시작하면 출력 0초에 놓이므로 보정할 차이가 없다.
+        ("0.000000", "0.500000", "0.000000", 0.0),
+        ("1.000000", "1.000000", "1.250000", 0.25),
+        # 시작 시각을 밝히지 않는 원본은 오프셋이 없는 것으로 본다.
+        (None, None, None, 0.0),
+    ],
+)
+def test_영상_분석은_입력_시작_기준_카메라_오디오_시작_시각을_읽는다(
+    tmp_path: Path,
+    container_start: str | None,
+    video_start: str | None,
+    audio_start: str | None,
+    expected: float,
+) -> None:
+    video = tmp_path / "clip.mov"
+    video.touch()
+
+    def started(fields: dict[str, object], start: str | None) -> dict[str, object]:
+        return fields if start is None else {**fields, "start_time": start}
+
+    payload = {
+        "format": started({"duration": "10"}, container_start),
+        "streams": [
+            started({"codec_type": "video", "width": 1920, "height": 1080}, video_start),
+            started({"codec_type": "audio", "channels": 2}, audio_start),
+        ],
+    }
+    completed = CompletedProcess(["ffprobe"], 0, stdout=json.dumps(payload), stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        info = FFmpegTools().probe_video(video)
+
+    assert info.audio_start_seconds == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("container_start", "video_start", "audio_start", "accepted"),
+    [
+        # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝(0+6초) 뒤에 시작한 오디오도 그 안에 있다.
+        ("0.000000", "0.000000", "8.000000", False),
+        ("0.000000", "0.000000", "6.000000", False),
+        ("0.000000", "1.000000", "6.500000", True),
+        # MPEG-TS처럼 컨테이너가 0이 아닌 시각에서 시작하면 영상 끝도 컨테이너 시작 기준으로 잰다.
+        ("1.400000", "1.400000", "7.400000", False),
+        ("1.400000", "1.400000", "7.390000", True),
+    ],
+)
+def test_영상_분석은_마지막_영상_프레임_뒤에_시작하는_카메라_오디오를_거부한다(
+    tmp_path: Path,
+    container_start: str,
+    video_start: str,
+    audio_start: str,
+    accepted: bool,
+) -> None:
+    video = tmp_path / "clip.mov"
+    video.touch()
+    payload = {
+        "format": {"duration": "14", "start_time": container_start},
+        "streams": [
+            {"codec_type": "video", "width": 64, "height": 64, "start_time": video_start, "duration": "6.000000"},
+            {"codec_type": "audio", "channels": 2, "start_time": audio_start},
+        ],
+    }
+    completed = CompletedProcess(["ffprobe"], 0, stdout=json.dumps(payload), stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        if accepted:
+            info = FFmpegTools().probe_video(video)
+            assert info.audio_start_seconds == pytest.approx(float(audio_start) - float(container_start))
+        else:
+            with pytest.raises(MediaError, match="Camera audio starts after the last video frame"):
+                FFmpegTools().probe_video(video)
+
+
+@pytest.mark.parametrize(
+    ("has_audio", "audio_start_seconds", "message"),
+    [
+        (True, -0.1, "audio_start_seconds must be a finite number >= 0"),
+        (True, float("nan"), "audio_start_seconds must be a finite number >= 0"),
+        (True, float("inf"), "audio_start_seconds must be a finite number >= 0"),
+        # 컨테이너 길이 안에서 시작하지 않는 카메라 오디오는 보정 대상이 아니라 잘못된 메타데이터다.
+        (True, 10.0, "audio_start_seconds must be < duration_seconds"),
+        (False, 0.5, "audio_start_seconds requires has_audio"),
+    ],
+)
+def test_영상_정보는_잘못된_카메라_오디오_시작_시각을_거부한다(
+    has_audio: bool,
+    audio_start_seconds: float,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        VideoInfo(
+            path=Path("clip.mov"),
+            duration_seconds=10,
+            width=1920,
+            height=1080,
+            has_audio=has_audio,
+            audio_channels=2 if has_audio else None,
+            audio_start_seconds=audio_start_seconds,
+        )
 
 
 def test_영상_분석은_오디오_채널_수가_없으면_거부한다(tmp_path: Path) -> None:

@@ -270,7 +270,7 @@ recordersync process --help
 
 JSON 키와 `matched` 같은 상태값은 자동화 호환성을 위해 영어로 고정되며, 사람이 읽는 `reason`과 `recommendation_reason`은 기본 한국어 또는 `--report-language en`의 영어로 출력됩니다. 상세 분석 JSON은 `analyze --json`을 사용하며, `process`의 stdout과 `--report` 파일도 JSON 형식입니다.
 
-JSON 리포트 v4는 v3까지의 상태별 `partial` 개수, 영상별 `coverage_ratio`, 시간순 `segments`와 처리 추천 계약을 유지합니다. 각 구간에는 세션 ID, 영상/외부 시작점, 길이, `tempo_ratio`와 신뢰도 수치가 있습니다. 음량 안전 모드를 사용한 영상에는 선택적으로 `audio_levels`가 추가되어 정책, float 입력 측정값, static gain 판정, 최종 AAC 측정값과 검증 실패 목록을 제공합니다. auto mix 영상에는 `mix_recommendation`이 추가되어 두 원본의 float 음량·저역 비중·spectral centroid·stereo 지표, 추천 component gain/HPF, 추천 또는 적용 상태를 제공합니다. v4는 process 리포트의 렌더 대상 영상에 `video_processing`을 추가해 요청한 영상 모드, 실제 복사·재인코딩 여부와 사유를 제공합니다. `analyze --json`과 분석 `--report`에는 배치 전체에 대한 `recommended_command`도 포함되며, 안전한 부분 일치가 하나라도 있으면 `fallback`, 전체 일치만 있으면 기본 `replace` 명령을 제안합니다. fallback 추천에는 `--recommended-only`가 포함되어 기준 미달 부분 매칭은 출력하지 않습니다. 분석 `--report` 파일에는 `analysis_inputs`가 추가되어 추천된 `process --analysis-report`에서 재사용할 수 있습니다. 영상 처리 판정에 필요한 스트림 정보가 추가되었으므로 이전 버전으로 저장한 분석 리포트는 `analyze --report`로 다시 만들어야 합니다. stdout의 `analyze --json`은 실행 계획을 저장하지 않습니다.
+JSON 리포트 v5는 v4까지의 상태별 `partial` 개수, 영상별 `coverage_ratio`, 시간순 `segments`와 처리 추천 계약을 유지합니다. 각 구간에는 세션 ID, 영상/외부 시작점, 길이, `tempo_ratio`와 신뢰도 수치가 있습니다. 음량 안전 모드를 사용한 영상에는 선택적으로 `audio_levels`가 추가되어 정책, float 입력 측정값, static gain 판정, 최종 AAC 측정값과 검증 실패 목록을 제공합니다. auto mix 영상에는 `mix_recommendation`이 추가되어 두 원본의 float 음량·저역 비중·spectral centroid·stereo 지표, 추천 component gain/HPF, 추천 또는 적용 상태를 제공합니다. v4는 process 리포트의 렌더 대상 영상에 `video_processing`을 추가해 요청한 영상 모드, 실제 복사·재인코딩 여부와 사유를 제공합니다. v5는 분석 `--report`의 재사용 입력에 카메라 오디오 시작 시각을 추가합니다. `analyze --json`과 분석 `--report`에는 배치 전체에 대한 `recommended_command`도 포함되며, 안전한 부분 일치가 하나라도 있으면 `fallback`, 전체 일치만 있으면 기본 `replace` 명령을 제안합니다. fallback 추천에는 `--recommended-only`가 포함되어 기준 미달 부분 매칭은 출력하지 않습니다. 분석 `--report` 파일에는 `analysis_inputs`가 추가되어 추천된 `process --analysis-report`에서 재사용할 수 있습니다. 영상 처리 판정과 카메라 오디오 시작 보정에 필요한 정보가 추가되었으므로 이전 버전으로 저장한 분석 리포트는 `analyze --report`로 다시 만들어야 합니다. stdout의 `analyze --json`은 실행 계획을 저장하지 않습니다.
 
 예를 들어 `clip.mov`를 `final_clip_synced.mp4`로 만들려면 다음처럼 실행합니다.
 
@@ -339,7 +339,8 @@ bash scripts/install-hooks.sh
 - [테스트 전략](docs/development/testing.md)
 - [설치·실행·운영](docs/operations/guide.md)
 - [JSON 리포트 계약](docs/reference/report-schema.md)
-- [JSON Schema v4](schemas/recordersync-report-v4.schema.json)
+- [JSON Schema v5](schemas/recordersync-report-v5.schema.json)
+- [이전 JSON Schema v4](schemas/recordersync-report-v4.schema.json)
 - [이전 JSON Schema v3](schemas/recordersync-report-v3.schema.json)
 - [이전 JSON Schema v2](schemas/recordersync-report-v2.schema.json)
 - [변경 이력](docs/project/changelog.md)

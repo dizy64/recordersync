@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import subprocess
@@ -49,6 +50,8 @@ class VideoInfo:
     has_display_transform: bool = False
     color_primaries: str | None = None
     color_space: str | None = None
+    # 카메라 오디오 첫 샘플의 출력 시각이다. 매칭은 이 샘플을 0초로 보므로 렌더가 이만큼 외부 녹음을 늦춘다.
+    audio_start_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.duration_seconds <= 0:
@@ -59,6 +62,12 @@ class VideoInfo:
             raise ValueError("audio_channels must be > 0")
         if not self.has_audio and self.audio_channels is not None:
             raise ValueError("audio_channels requires has_audio")
+        if not math.isfinite(self.audio_start_seconds) or self.audio_start_seconds < 0:
+            raise ValueError("audio_start_seconds must be a finite number >= 0")
+        if self.audio_start_seconds >= self.duration_seconds:
+            raise ValueError("audio_start_seconds must be < duration_seconds")
+        if not self.has_audio and self.audio_start_seconds != 0:
+            raise ValueError("audio_start_seconds requires has_audio")
 
     @property
     def is_portrait(self) -> bool:
@@ -213,6 +222,51 @@ def _positive_float(value: object, field: str) -> float:
     return parsed
 
 
+def _optional_seconds(value: object, field: str) -> float | None:
+    if value is None:
+        return None
+    try:
+        parsed = float(str(value))
+    except ValueError as exc:
+        raise MediaError(f"Invalid {field}: {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise MediaError(f"Invalid {field}: {parsed}")
+    return parsed
+
+
+def _audio_start_seconds(
+    path: Path,
+    file_format: dict[str, Any],
+    video_stream: dict[str, Any],
+    audio_stream: dict[str, Any] | None,
+) -> float:
+    """카메라 오디오 첫 샘플이 입력 컨테이너 시작에서 떨어진 시간.
+
+    FFmpeg는 입력 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이 출력 0초다.
+    시작 시각을 밝히지 않는 원본은 기존처럼 0초로 본다.
+    """
+
+    if audio_stream is None:
+        return 0.0
+    audio_start = _optional_seconds(audio_stream.get("start_time"), "audio start_time")
+    container_start = _optional_seconds(file_format.get("start_time"), "start_time")
+    if audio_start is None or container_start is None:
+        return 0.0
+    offset = max(0.0, audio_start - container_start)
+    if offset > 0:
+        # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝과 비교한다. 마지막 프레임 뒤에 시작한 오디오는
+        # 화면에 맞출 녹음이 없으니 보정하지 않고 사유를 남긴다. 영상 길이를 밝히지 않으면 컨테이너 길이 검증만 남는다.
+        video_start = _optional_seconds(video_stream.get("start_time"), "video start_time")
+        video_duration = _optional_seconds(video_stream.get("duration"), "video duration")
+        if (
+            video_start is not None
+            and video_duration is not None
+            and offset >= video_start - container_start + video_duration
+        ):
+            raise MediaError(f"Camera audio starts after the last video frame: {path}")
+    return offset
+
+
 class FFmpegTools:
     """외부 프로세스를 한 경계에 모은 FFmpeg/ffprobe 서비스."""
 
@@ -310,6 +364,7 @@ class FFmpegTools:
             has_display_transform=_has_display_transform(video_stream),
             color_primaries=_optional_text(video_stream.get("color_primaries")),
             color_space=_optional_text(video_stream.get("color_space")),
+            audio_start_seconds=_audio_start_seconds(path, file_format, video_stream, audio_stream),
         )
 
     def extract_features(self, path: Path) -> FloatArray:
