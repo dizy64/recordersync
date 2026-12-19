@@ -64,6 +64,35 @@ def test_처리_리포트는_파일_이름_한도에_가까운_이름에도_쓴�
     assert [path.name for path in tmp_path.iterdir()] == [report_path.name]
 
 
+def test_처리_리포트는_심볼릭_링크가_가리키는_파일을_바꾸지_않고_링크_자리를_교체한다(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text("previous", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.symlink_to(target)
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert target.read_text(encoding="utf-8") == "previous"
+    assert not report_path.is_symlink()
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 폴더 쓰기 권한 제한을 받지 않는다")
+def test_처리_리포트는_쓸_수_없는_폴더의_기존_리포트를_직접_갱신한다(tmp_path: Path) -> None:
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    report_path = folder / "report.json"
+    report_path.write_text("previous", encoding="utf-8")
+    folder.chmod(0o555)
+    try:
+        MatchReport(sessions=(), matches=()).write(report_path)
+    finally:
+        folder.chmod(0o755)
+
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+    assert [path.name for path in folder.iterdir()] == ["report.json"]
+
+
 def test_처리_리포트는_원자_교체할_수_없는_특수_파일에_직접_쓴다() -> None:
     MatchReport(sessions=(), matches=()).write(Path(os.devnull))
 

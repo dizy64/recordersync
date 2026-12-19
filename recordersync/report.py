@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import stat
 import tempfile
@@ -146,23 +147,29 @@ _RECOMMENDATION_REASONS = {
 }
 
 
-def _is_special_file(path: Path) -> bool:
+def _cannot_replace_atomically(path: Path) -> bool:
+    """원자 교체를 할 수 없어 기존 대상에 직접 써야 하는지 판정한다."""
+
     try:
         mode = path.stat().st_mode
     except OSError:
         return False
-    return not stat.S_ISREG(mode) and not stat.S_ISDIR(mode)
+    if not stat.S_ISREG(mode):
+        return not stat.S_ISDIR(mode)
+    # `/dev/stdout`을 파일로 리디렉션한 경우처럼 임시 파일을 만들 수 없는 폴더의 기존 파일
+    return not os.access(path.parent, os.W_OK)
 
 
 def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
     """JSON을 같은 폴더의 임시 파일에 쓴 뒤 원자 교체한다.
 
     대상 파일을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않고,
-    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. `/dev/null`, FIFO 같은 특수 파일은
-    교체할 수 없고 미디어 파일의 하드 링크일 수도 없으므로 기존처럼 직접 쓴다.
+    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. 원자 교체가 불가능한 두 경우만 기존처럼
+    직접 쓴다. `/dev/null`·FIFO 같은 특수 파일은 교체할 수 없고 미디어의 하드 링크일 수도 없다. 쓸 수 없는
+    폴더의 기존 파일은 임시 파일을 만들 수 없다. 이때 원본과 같은 파일인지는 호출자(CLI)가 먼저 확인한다.
     """
 
-    if _is_special_file(path):
+    if _cannot_replace_atomically(path):
         with path.open("w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
