@@ -200,7 +200,9 @@ maximum_safe_gain_db = maximum_true_peak_dbtp - measured_true_peak_dbtp
 
 파이프라인은 선택된 오디오·영상 경로와 각 단계의 `(current, total, item)`을 선택적 콜백으로 전달한다. CLI는 이를 stderr에 표시한다. `analyze`의 기본 stdout은 전체 성공률과 파일별 매칭 여부·confidence 백분율·실패 사유·권장 모드를 포함하며 파일명은 basename으로 제한한다. 마지막에는 배치 권장 명령 또는 처리 보류 사유를 표시한다. `analyze --json`, `process` stdout, `--report` 파일만 기존 상세 JSON 계약을 사용한다. 인자 없이 실행하면 파일을 탐색하지 않고 최상위 도움말만 출력한다.
 
-분석 `--report` 파일에는 별도 버전의 `analysis_inputs`를 추가한다. 오디오 조각과 영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수, 영상 처리 판정에 필요한 컨테이너·코덱·태그·회전·색 기준, 번역 전 매칭 결과를 저장한다. `process --analysis-report`는 모든 지문과 `VIDEO_DIR` 소속을 검증한 뒤 `AnalysisBundle`을 복원한다. 하나라도 바뀌면 stale 결과를 렌더하거나 자동 재분석하지 않고 종료 코드 1로 실패한다. 리포트 쓰기는 임시 파일을 완성한 뒤 원자 이동한다.
+분석 `--report` 파일에는 별도 버전의 `analysis_inputs`를 추가한다. 오디오 조각과 영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수, 영상 처리 판정에 필요한 컨테이너·코덱·태그·회전·색 기준, 번역 전 매칭 결과를 저장한다. `process --analysis-report`는 모든 지문과 `VIDEO_DIR` 소속을 검증한 뒤 `AnalysisBundle`을 복원한다. 하나라도 바뀌면 stale 결과를 렌더하거나 자동 재분석하지 않고 종료 코드 1로 실패한다.
+
+분석·처리 리포트는 모두 `write_json_atomic()`으로 같은 폴더의 임시 파일을 완성한 뒤 원자 교체한다. 대상을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 내용은 바뀌지 않는다. CLI는 영상·오디오 확장자의 리포트 경로와 입력 분석 리포트와 같은 파일인 리포트 경로를 인자 검증 단계에서 종료 코드 2로 거부한다. 이미 있는 리포트 경로가 원본 폴더의 지원 미디어와 같은 파일이면 분석 전과 분석 번들을 얻은 직후 두 번 확인해 종료 코드 1로 거부한다. 두 번째 확인은 재사용 분석 리포트의 오디오가 VIDEO_DIR 밖에 있을 수 있어서 필요하다. 이 판정은 `is_source_media_file()`이 파일 식별자(`st_dev`, `st_ino`)로 하며, 리포트 경로가 아직 없으면 원본 폴더를 조회하지 않는다.
 
 ## 성능 기준
 
