@@ -85,6 +85,82 @@ def test_영상_분석은_해상도와_오디오와_색상_정보를_읽는다(t
     assert info.color_transfer == "arib-std-b67"
 
 
+def _probe_video_payload(video_stream: dict[str, object], *, format_name: str = "mov,mp4,m4a,3gp,3g2,mj2") -> str:
+    payload = {
+        "format": {"duration": "10", "format_name": format_name},
+        "streams": [
+            {"codec_type": "video", "width": 1728, "height": 3072, **video_stream},
+            {"codec_type": "audio", "channels": 2},
+            {"codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}},
+        ],
+    }
+    return json.dumps(payload)
+
+
+def test_영상_분석은_스트림_복사_판정에_필요한_코덱과_색_정보를_읽는다(tmp_path: Path) -> None:
+    video = tmp_path / "clip.mp4"
+    video.touch()
+    stdout = _probe_video_payload(
+        {
+            "codec_name": "hevc",
+            "codec_tag_string": "hvc1",
+            "color_transfer": "bt709",
+            "color_primaries": "bt709",
+            "color_space": "bt709",
+            "color_range": "pc",
+        }
+    )
+    completed = CompletedProcess(["ffprobe"], 0, stdout=stdout, stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        info = FFmpegTools().probe_video(video)
+
+    assert info.container_format == "mov,mp4,m4a,3gp,3g2,mj2"
+    assert info.video_codec == "hevc"
+    assert info.video_codec_tag == "hvc1"
+    assert info.rotation_degrees == 0
+    assert info.color_primaries == "bt709"
+    assert info.color_space == "bt709"
+
+
+@pytest.mark.parametrize(
+    ("video_stream", "expected"),
+    [
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}, 270),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 180}]}, 180),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -360}]}, 0),
+        ({"tags": {"rotate": "90"}}, 90),
+        ({"side_data_list": [{"side_data_type": "Content light level metadata"}]}, 0),
+    ],
+)
+def test_영상_분석은_display_matrix_회전을_0_이상_360_미만으로_정규화한다(
+    tmp_path: Path,
+    video_stream: dict[str, object],
+    expected: int,
+) -> None:
+    video = tmp_path / "clip.mov"
+    video.touch()
+    completed = CompletedProcess(["ffprobe"], 0, stdout=_probe_video_payload(video_stream), stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        info = FFmpegTools().probe_video(video)
+
+    assert info.rotation_degrees == expected
+
+
+def test_영상_분석은_해석할_수_없는_회전_정보를_거부한다(tmp_path: Path) -> None:
+    video = tmp_path / "clip.mov"
+    video.touch()
+    stdout = _probe_video_payload({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": "sideways"}]})
+    completed = CompletedProcess(["ffprobe"], 0, stdout=stdout, stderr="")
+
+    with (
+        patch("recordersync.media.subprocess.run", return_value=completed),
+        pytest.raises(MediaError, match="Invalid rotation"),
+    ):
+        FFmpegTools().probe_video(video)
+
+
 def test_영상_분석은_오디오_채널_수가_없으면_거부한다(tmp_path: Path) -> None:
     video = tmp_path / "clip.mov"
     video.touch()
