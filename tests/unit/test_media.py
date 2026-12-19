@@ -203,6 +203,8 @@ def test_영상_분석은_입력_시작_기준_카메라_오디오_시작_시각
         (True, -0.1, "audio_start_seconds must be a finite number >= 0"),
         (True, float("nan"), "audio_start_seconds must be a finite number >= 0"),
         (True, float("inf"), "audio_start_seconds must be a finite number >= 0"),
+        # 컨테이너 길이 안에서 시작하지 않는 카메라 오디오는 보정 대상이 아니라 잘못된 메타데이터다.
+        (True, 10.0, "audio_start_seconds must be < duration_seconds"),
         (False, 0.5, "audio_start_seconds requires has_audio"),
     ],
 )

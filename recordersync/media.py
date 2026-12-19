@@ -60,6 +60,8 @@ class VideoInfo:
             raise ValueError("audio_channels requires has_audio")
         if not math.isfinite(self.audio_start_seconds) or self.audio_start_seconds < 0:
             raise ValueError("audio_start_seconds must be a finite number >= 0")
+        if self.audio_start_seconds >= self.duration_seconds:
+            raise ValueError("audio_start_seconds must be < duration_seconds")
         if not self.has_audio and self.audio_start_seconds != 0:
             raise ValueError("audio_start_seconds requires has_audio")
 
