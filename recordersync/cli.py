@@ -33,10 +33,11 @@ from recordersync.render import RenderMode, validate_output_affix
 from recordersync.report import (
     MatchReport,
     ReportLanguage,
+    can_write_directly,
     format_audio_level_summary,
     format_mix_recommendation_summary,
     format_video_processing_summary,
-    is_direct_write_target,
+    is_special_file,
 )
 from recordersync.video_processing import VideoMode, VideoProcessingDecision
 
@@ -348,18 +349,19 @@ def _recommended_process_command(
         return None
 
     command = ["recordersync", "process", str(args.video_dir)]
-    if args.report is not None:
+    reusable_report: Path | None = args.report
+    if reusable_report is not None:
         # 리포트는 링크 대상이 아니라 링크 자리에 쓰이므로 마지막 이름은 따라가지 않는다.
-        command.extend(("--analysis-report", str(args.report.parent.resolve() / args.report.name)))
+        command.extend(("--analysis-report", str(reusable_report.parent.resolve() / reusable_report.name)))
     elif args.audio_dir is not None:
         command.extend(("--audio-dir", str(args.audio_dir)))
     if args.output_dir is not None:
         command.extend(("--output-dir", str(args.output_dir)))
-    if args.report is None and args.min_confidence != _DEFAULT_MATCH_OPTIONS.min_confidence:
+    if reusable_report is None and args.min_confidence != _DEFAULT_MATCH_OPTIONS.min_confidence:
         command.extend(("--min-confidence", _format_cli_number(args.min_confidence)))
-    if args.report is None and args.min_peak_margin != _DEFAULT_MATCH_OPTIONS.min_peak_margin:
+    if reusable_report is None and args.min_peak_margin != _DEFAULT_MATCH_OPTIONS.min_peak_margin:
         command.extend(("--min-peak-margin", _format_cli_number(args.min_peak_margin)))
-    if args.report is None and args.session_gap_seconds != _DEFAULT_SESSION_GAP_SECONDS:
+    if reusable_report is None and args.session_gap_seconds != _DEFAULT_SESSION_GAP_SECONDS:
         command.extend(("--session-gap-seconds", _format_cli_number(args.session_gap_seconds)))
     if recommendation.mode is RecommendationMode.FALLBACK:
         if recommendation.minimum_contiguous_seconds is None:
@@ -555,9 +557,12 @@ def _ensure_report_location(args: argparse.Namespace, report_path: Path | None, 
     if report_path is None:
         return
     default_path = args.report is None
-    folder = _report_folder(report_path)
-    if not is_direct_write_target(report_path):
-        if folder is None or (report_path.exists() and not report_path.is_file()):
+    if is_special_file(report_path):
+        if not can_write_directly(report_path):
+            raise ValueError("--report must be a writable FIFO, terminal, or null device")
+    else:
+        folder = _report_folder(report_path)
+        if folder is None:
             if default_path:
                 raise ValueError("default process report path must be a file path; pass a different --report")
             raise ValueError("--report must be a file path")

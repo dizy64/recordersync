@@ -147,51 +147,90 @@ _RECOMMENDATION_REASONS = {
 }
 
 
-def _is_direct_write_mode(mode: int) -> bool:
-    return stat.S_ISCHR(mode) or stat.S_ISFIFO(mode)
+UNSUPPORTED_DIRECT_WRITE_REASON = "Report path must be a writable FIFO, terminal, or null device"
 
 
-def is_direct_write_target(path: Path) -> bool:
-    """원자 교체 대신 직접 쓰는 문자 장치(`/dev/null` 등)·FIFO인지 확인한다."""
+def _is_direct_write_descriptor(descriptor: int) -> bool:
+    """FIFO·터미널·null 장치만 직접 쓴다.
+
+    `/dev/rdiskN`처럼 저장 장치에 직접 접근하는 문자 장치도 있으므로 문자 장치 전체를 허용하지 않는다.
+    """
+
+    status = os.fstat(descriptor)
+    if stat.S_ISFIFO(status.st_mode):
+        return True
+    if not stat.S_ISCHR(status.st_mode):
+        return False
+    return os.isatty(descriptor) or status.st_rdev == Path(os.devnull).stat().st_rdev
+
+
+def is_special_file(path: Path) -> bool:
+    """path가 일반 파일·폴더가 아닌 기존 파일(장치·FIFO·소켓)인지 확인한다."""
 
     try:
-        return _is_direct_write_mode(path.stat().st_mode)
+        mode = path.stat().st_mode
     except OSError:
         return False
+    return not stat.S_ISREG(mode) and not stat.S_ISDIR(mode)
+
+
+def can_write_directly(path: Path) -> bool:
+    """분석 전에 path가 직접 쓸 수 있는 FIFO·터미널·null 장치인지 확인한다."""
+
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return False
+    if stat.S_ISFIFO(mode):
+        # FIFO를 미리 열었다 닫으면 읽는 쪽이 EOF를 받으므로 권한만 확인한다.
+        return os.access(path, os.W_OK)
+    if not stat.S_ISCHR(mode):
+        return False
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return _is_direct_write_descriptor(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _open_direct_write_target(path: Path) -> int | None:
-    """path가 문자 장치·FIFO이면 쓰기용 서술자를 돌려준다.
+    """특수 파일이면 직접 쓸 서술자를 돌려주고, 일반 파일·폴더·없는 경로이면 None을 돌려준다.
 
     판정은 경로의 stat이 아니라 실제로 연 대상으로 한다. 확인 뒤 경로가 원본을 가리키도록 바뀌어도 일반
     파일을 제자리에서 쓰지 않기 위해서다. 생성·자르기 플래그 없이 열므로 일반 파일이면 내용이 바뀌지 않는다.
-    블록 장치는 미디어 저장 장치일 수 있으므로 직접 쓰지 않는다.
+    열 수 없는 특수 파일은 일반 파일로 교체하지 않고 오류를 그대로 올린다.
     """
 
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY)
-    except OSError:
+    if not is_special_file(path):
         return None
-    if _is_direct_write_mode(os.fstat(descriptor).st_mode):
+    descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY)
+    if _is_direct_write_descriptor(descriptor):
         return descriptor
+    opened_regular_file = stat.S_ISREG(os.fstat(descriptor).st_mode)
     os.close(descriptor)
-    return None
+    if opened_regular_file:
+        return None
+    raise ValueError(UNSUPPORTED_DIRECT_WRITE_REASON)
 
 
 def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
     """JSON을 같은 폴더의 임시 파일에 쓴 뒤 원자 교체한다.
 
     대상 파일을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않고,
-    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. `/dev/null` 같은 문자 장치와 FIFO만
-    교체할 수 없고 미디어의 하드 링크일 수도 없으므로 직접 쓴다. 일반 파일은 폴더에 쓸 수 없어도 제자리에서
-    쓰지 않는다. macOS의 `/dev/fd/N`처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
+    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. FIFO·터미널·`/dev/null`만 교체할 수
+    없고 미디어의 하드 링크일 수도 없으므로 직접 쓴다. 일반 파일은 폴더에 쓸 수 없어도 제자리에서 쓰지
+    않는다. macOS의 `/dev/fd/N`처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
     """
 
+    # 직렬화가 실패하면 직접 쓰기 대상에도 JSON 일부를 남기지 않도록 먼저 전체를 만든다.
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     descriptor = _open_direct_write_target(path)
     if descriptor is not None:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
+            stream.write(text)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
@@ -206,9 +245,9 @@ def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
             delete=False,
         ) as temporary:
             temporary_path = Path(temporary.name)
-            json.dump(payload, temporary, ensure_ascii=False, indent=2)
-            temporary.write("\n")
+            temporary.write(text)
         temporary_path.replace(path)
+        temporary_path = None
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)

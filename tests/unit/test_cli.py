@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import stat
+import threading
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
@@ -1244,8 +1245,83 @@ def test_메인은_블록_장치_리포트_경로를_분석_전에_거부한다(
         exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", str(device)])
 
     assert exit_code == 1
-    assert "--report must be a file path" in capsys.readouterr().err
+    assert "--report must be a writable FIFO, terminal, or null device" in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
+
+
+def test_메인은_null_장치가_아닌_문자_장치_리포트_경로를_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    pipeline = MagicMock()
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", "/dev/zero"])
+
+    assert exit_code == 1
+    assert "--report must be a writable FIFO, terminal, or null device" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 파일 쓰기 권한 제한을 받지 않는다")
+def test_메인은_쓸_수_없는_FIFO_리포트를_교체하지_않고_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    fifo = tmp_path / "report.fifo"
+    os.mkfifo(fifo, 0o444)
+    pipeline = MagicMock()
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", str(fifo)])
+
+    assert exit_code == 1
+    assert "--report must be a writable FIFO, terminal, or null device" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+
+
+def _drain_terminal(master: int, chunks: list[bytes]) -> None:
+    while True:
+        try:
+            data = os.read(master, 4096)
+        except OSError:
+            return
+        if not data:
+            return
+        chunks.append(data)
+
+
+def test_메인_처리는_터미널_리포트_경로에_결과를_직접_쓴다(tmp_path: Path) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    master, terminal = os.openpty()
+    chunks: list[bytes] = []
+    reader = threading.Thread(target=_drain_terminal, args=(master, chunks), daemon=True)
+    reader.start()
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), ())
+    try:
+        with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+            exit_code = main(
+                [
+                    "process",
+                    str(video_dir),
+                    "--audio-dir",
+                    str(audio_dir),
+                    "--dry-run",
+                    "--report",
+                    os.ttyname(terminal),
+                ]
+            )
+    finally:
+        os.close(terminal)
+        reader.join(timeout=5)
+        os.close(master)
+
+    assert exit_code == 0
+    assert json.loads(b"".join(chunks).decode("utf-8"))["summary"]["total"] == 0
 
 
 def test_메인_분석은_유니코드_정규화만_다른_기본_처리_리포트_경로를_거부한다(
@@ -1293,6 +1369,7 @@ def test_메인은_파일_서술자_경로로_연_원본을_리포트로_쓰지_
 
     assert exit_code == 1
     assert "--report must be in a writable folder" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
     assert video.read_bytes() == b"source video"
 
 

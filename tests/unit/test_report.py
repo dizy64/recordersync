@@ -100,6 +100,38 @@ def test_처리_리포트는_쓸_수_없는_폴더의_기존_파일을_제자리
 def test_처리_리포트는_원자_교체할_수_없는_특수_파일에_직접_쓴다() -> None:
     MatchReport(sessions=(), matches=()).write(Path(os.devnull))
 
+    assert stat.S_ISCHR(Path(os.devnull).stat().st_mode)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 파일 쓰기 권한 제한을 받지 않는다")
+def test_처리_리포트는_열_수_없는_FIFO를_일반_파일로_교체하지_않는다(tmp_path: Path) -> None:
+    fifo = tmp_path / "report.fifo"
+    os.mkfifo(fifo, 0o444)
+
+    with pytest.raises(PermissionError):
+        MatchReport(sessions=(), matches=()).write(fifo)
+
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+    assert [path.name for path in tmp_path.iterdir()] == ["report.fifo"]
+
+
+def test_처리_리포트는_null_장치가_아닌_문자_장치에_쓰지_않는다() -> None:
+    with pytest.raises(ValueError, match="writable FIFO, terminal, or null device"):
+        MatchReport(sessions=(), matches=()).write(Path("/dev/zero"))
+
+
+def test_리포트_직접_쓰기는_직렬화에_실패하면_아무것도_쓰지_않는다() -> None:
+    master, terminal = os.openpty()
+    try:
+        with pytest.raises(TypeError):
+            write_json_atomic(Path(os.ttyname(terminal)), {"value": object()})
+        os.set_blocking(master, False)
+        with pytest.raises(BlockingIOError):
+            os.read(master, 4096)
+    finally:
+        os.close(terminal)
+        os.close(master)
+
 
 def test_처리_리포트는_FIFO를_교체하지_않고_직접_쓴다(tmp_path: Path) -> None:
     fifo = tmp_path / "report.fifo"
