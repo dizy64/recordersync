@@ -162,7 +162,7 @@ def _place_external(segment: RenderSegment, audio_start_seconds: float) -> _Exte
     )
 
 
-def _delay_filter(seconds: float) -> str:
+def delay_filter(seconds: float) -> str:
     # atempo처럼 입력을 모아 두는 필터 뒤에서는 adelay가 시각 없는 무음 프레임을 먼저 내보내고, 뒤의
     # apad·atrim이 이를 대부분 버린다. 샘플 수로 시각을 다시 매겨 요청한 무음 길이를 그대로 유지한다.
     return f"adelay=delays={format_ffmpeg_number(seconds * 1000)}:all=1,asetpts=N/SR/TB"
@@ -546,7 +546,7 @@ class FFmpegCommandBuilder:
         if plan.mode is RenderMode.MIX:
             filters.append("aresample=48000")
         if lead_silence_seconds > 0:
-            filters.append(_delay_filter(lead_silence_seconds))
+            filters.append(delay_filter(lead_silence_seconds))
         filters.extend(
             (
                 "apad",
@@ -570,7 +570,7 @@ class FFmpegCommandBuilder:
         )
         filters = [f"volume={format_ffmpeg_number(plan.camera_audio_volume)}", "aresample=48000"]
         if plan.video.audio_start_seconds > 0:
-            filters.append(_delay_filter(plan.video.audio_start_seconds))
+            filters.append(delay_filter(plan.video.audio_start_seconds))
         filters.extend(
             (
                 "apad",
@@ -807,7 +807,7 @@ class FFmpegCommandBuilder:
         part_index = 0
         audio_start = plan.video.audio_start_seconds
         # 카메라음 구간은 출력 시각으로 자르므로 첫 샘플을 출력 시작 시각으로 옮긴 뒤 자른다.
-        camera_prefix = f"{_delay_filter(audio_start)}," if audio_start > 0 else ""
+        camera_prefix = f"{delay_filter(audio_start)}," if audio_start > 0 else ""
 
         def add_camera(start: float, end: float) -> None:
             nonlocal part_index
@@ -833,7 +833,7 @@ class FFmpegCommandBuilder:
 
             label = f"part{part_index}"
             lead_filter = (
-                f"{_delay_filter(placement.lead_silence_seconds)}," if placement.lead_silence_seconds > 0 else ""
+                f"{delay_filter(placement.lead_silence_seconds)}," if placement.lead_silence_seconds > 0 else ""
             )
             filters.append(
                 f"[{segment_index}:a:0]volume={format_ffmpeg_number(plan.external_audio_volume)},"

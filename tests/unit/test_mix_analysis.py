@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
@@ -50,12 +51,25 @@ def _source_metrics(
     )
 
 
-def _render_plan(*, duration_seconds: float = 5.0) -> RenderPlan:
+def _render_plan(
+    *,
+    duration_seconds: float = 5.0,
+    audio_start_seconds: float = 0.0,
+    session_seconds: float = 30.0,
+) -> RenderPlan:
     return RenderPlan(
-        video=VideoInfo(Path("clip.mov"), duration_seconds, 1920, 1080, True, audio_channels=2),
+        video=VideoInfo(
+            Path("clip.mov"),
+            duration_seconds,
+            1920,
+            1080,
+            True,
+            audio_channels=2,
+            audio_start_seconds=audio_start_seconds,
+        ),
         session=RecordingSession(
             "session-001",
-            (AudioChunk(Path("REC.wav"), 30.0, 48_000, 1, "pcm_s24le", None),),
+            (AudioChunk(Path("REC.wav"), session_seconds, 48_000, 1, "pcm_s24le", None),),
         ),
         output_path=Path("replace/clip.mp4"),
         external_start_seconds=3.0,
@@ -189,11 +203,43 @@ def test_자동_mix_분석_명령은_두_입력을_float로_분리_측정하고_
     assert external[-1] == "pipe:1"
 
 
+@pytest.mark.parametrize(
+    ("external_start_seconds", "tempo_ratio", "seek", "lead_silence"),
+    [
+        # 카메라 오디오가 0.5초 늦게 시작하면 렌더는 녹음을 0.5초 분량 앞에서부터 읽는다.
+        (3.0, 1.001, "2.4995", None),
+        # 앞당길 녹음이 0.25초뿐이면 렌더는 녹음 0초부터 읽고 모자란 0.25초를 무음으로 둔다.
+        (0.25, 1.0, "0", "adelay=delays=250:all=1,asetpts=N/SR/TB"),
+    ],
+)
+def test_자동_mix_외부_분석은_렌더와_같은_녹음_구간을_측정한다(
+    external_start_seconds: float,
+    tempo_ratio: float,
+    seek: str,
+    lead_silence: str | None,
+) -> None:
+    plan = replace(
+        _render_plan(audio_start_seconds=0.5),
+        external_start_seconds=external_start_seconds,
+        tempo_ratio=tempo_ratio,
+    )
+
+    command = FFmpegMixAnalyzer().build_command(plan, Path("concat.txt"), MixSource.EXTERNAL)
+    joined = " ".join(command)
+
+    assert command[command.index("-ss") + 1] == seek
+    if lead_silence is None:
+        assert "adelay" not in joined
+    else:
+        assert f"aresample=48000,{lead_silence},apad" in joined
+
+
 def test_장시간_자동_mix_분석은_스펙트럼_PCM을_시간축의_대표_구간으로_제한한다() -> None:
     analyzer = FFmpegMixAnalyzer()
 
     command = analyzer.build_command(
-        _render_plan(duration_seconds=12 * 60 * 60),
+        # 외부 분석은 렌더와 같은 녹음 구간을 계산하므로 녹음이 영상 전체를 덮어야 한다.
+        _render_plan(duration_seconds=12 * 60 * 60, session_seconds=13 * 60 * 60),
         Path("concat.txt"),
         MixSource.EXTERNAL,
     )
