@@ -1069,7 +1069,7 @@ def test_메인_처리는_기본_처리_리포트_경로인_입력_분석_리포
     assert analysis_path.read_text(encoding="utf-8") == "{}"
 
 
-@pytest.mark.parametrize("target", [".", "video/clip.mov/report.json"])
+@pytest.mark.parametrize("target", [".", "video/clip.mov/report.json", "video/clip.mov/sub/report.json"])
 def test_메인은_폴더이거나_파일_아래인_리포트_경로를_분석_전에_거부한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1088,6 +1088,58 @@ def test_메인은_폴더이거나_파일_아래인_리포트_경로를_분석_�
     assert "--report must be a file path" in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
     assert video.read_bytes() == b"source video"
+
+
+def test_메인_처리는_폴더인_기본_리포트_경로를_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    output_dir = tmp_path / "out"
+    (output_dir / "recordersync-report.json").mkdir(parents=True)
+    pipeline = MagicMock()
+
+    with (
+        patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        main(["process", str(video_dir), "--audio-dir", str(audio_dir), "--output-dir", str(output_dir)])
+
+    assert exit_info.value.code == 2
+    assert "default process report path must be a file path" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+
+
+@pytest.mark.parametrize("use_output_dir", [False, True])
+def test_메인_분석은_기본_처리_리포트_경로에_분석_리포트를_저장하지_않는다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    use_output_dir: bool,
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    output_dir = tmp_path / "out" if use_output_dir else video_dir / "replace"
+    output_args = ["--output-dir", str(output_dir)] if use_output_dir else []
+    pipeline = MagicMock()
+
+    with (
+        patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        main(
+            [
+                "analyze",
+                str(video_dir),
+                "--audio-dir",
+                str(audio_dir),
+                *output_args,
+                "--report",
+                str(output_dir / "recordersync-report.json"),
+            ]
+        )
+
+    assert exit_info.value.code == 2
+    assert "analyze --report must not be the default process report path" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
 
 
 def test_메인_처리는_특수_파일_리포트_경로에_결과를_쓰고_JSON을_출력한다(

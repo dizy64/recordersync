@@ -498,17 +498,32 @@ def _same_file(first: Path, second: Path) -> bool:
     return first_id is not None and first_id == file_identity(second)
 
 
+PROCESS_REPORT_NAME = "recordersync-report.json"
+
+
 def _report_path(args: argparse.Namespace, output_dir: Path) -> Path | None:
     report: Path | None = args.report
     if report is None and args.command == "process" and not args.dry_run:
-        report = output_dir / "recordersync-report.json"
+        report = output_dir / PROCESS_REPORT_NAME
     return report
+
+
+def _is_file_location(path: Path) -> bool:
+    """path가 기존 폴더가 아니고, 가장 가까운 기존 상위 경로가 폴더여서 파일을 만들 수 있는 위치인지 확인한다."""
+
+    if path.is_dir():
+        return False
+    ancestor = path.parent
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    return ancestor.is_dir()
 
 
 def _validate_report_option(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
     report_path: Path | None,
+    output_dir: Path,
 ) -> None:
     """리포트가 원본 미디어나 입력 분석 리포트를 교체하거나 긴 작업 뒤에 쓰기 실패할 경로를 분석 전에 거부한다.
 
@@ -518,11 +533,15 @@ def _validate_report_option(
 
     if report_path is None:
         return
-    if args.report is not None:
-        if args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
-            parser.error("--report must not use a video or audio file extension")
-        if args.report.is_dir() or (args.report.parent.exists() and not args.report.parent.is_dir()):
-            parser.error("--report must be a file path")
+    if args.report is not None and args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
+        parser.error("--report must not use a video or audio file extension")
+    if not _is_file_location(report_path):
+        if args.report is None:
+            parser.error("default process report path must be a file path; pass a different --report")
+        parser.error("--report must be a file path")
+    # 분석 리포트를 이 위치에 두면 추천 process 명령의 기본 리포트가 그 입력을 덮어쓰게 되어 실행이 거부된다.
+    if args.command == "analyze" and _same_file(report_path, output_dir / PROCESS_REPORT_NAME):
+        parser.error("analyze --report must not be the default process report path")
     analysis_report = getattr(args, "analysis_report", None)
     if analysis_report is None or not _same_file(analysis_report, report_path):
         return
@@ -640,7 +659,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mix_profile = MixProfile(args.mix_profile) if args.command == "process" else MixProfile.CONSERVATIVE
     _validate_process_options(parser, args, render_mode)
     report_path = _report_path(args, output_dir)
-    _validate_report_option(parser, args, report_path)
+    _validate_report_option(parser, args, report_path, output_dir)
     audio_level_policy = _audio_level_policy(parser, args)
 
     try:
