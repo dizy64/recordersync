@@ -21,6 +21,7 @@ pytestmark = pytest.mark.e2e
 # 매칭은 50ms 격자로 시작점을 찾으므로 합성 원본의 실제 오프셋을 격자 위에 둔다.
 # AAC는 priming 샘플만큼 첫 샘플이 앞당겨져 격자를 벗어나므로 카메라 오디오는 PCM으로 담는다.
 _AUDIO_DELAY_SECONDS = 0.5
+_RECORDER_CLICK_SECONDS = 5.0
 _FLASH_SECONDS = 2.0
 _PARTIAL_FLASH_SECONDS = 7.5
 _LEAD_FLASH_SECONDS = 5.25
@@ -32,6 +33,8 @@ _NOISE = "anoisesrc=color=pink:seed={seed}:duration={duration}:sample_rate=48000
 @dataclass(frozen=True, slots=True)
 class _OffsetProject:
     audio_dir: Path
+    # 대역 필터가 검출 시각을 늦추므로 녹음 원본의 알려진 클릭으로 잰 편향을 빼서 오차를 양쪽으로 같게 본다.
+    click_bias_seconds: float
     full_dir: Path
     partial_dir: Path
     late: Path
@@ -124,7 +127,7 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         "-f",
         "lavfi",
         "-i",
-        _tone(1000, 5.0, duration=24),
+        _tone(1000, _RECORDER_CLICK_SECONDS, duration=24),
         "-filter_complex",
         "[0:a][1:a]amix=inputs=2:normalize=0[a]",
         "-map",
@@ -185,7 +188,8 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         assert _start_time(delayed_audio, "video") == pytest.approx(0.0, abs=0.001)
     assert _start_time(early, "video") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
     assert _start_time(early, "audio") == pytest.approx(0.0, abs=0.001)
-    return _OffsetProject(audio_dir, full_dir, partial_dir, late, early, lead, partial_late)
+    click_bias = _tone_onset_from_first_sample(audio_dir / "REC.wav", 1000) - _RECORDER_CLICK_SECONDS
+    return _OffsetProject(audio_dir, click_bias, full_dir, partial_dir, late, early, lead, partial_late)
 
 
 @pytest.fixture(scope="module")
@@ -257,8 +261,8 @@ def _flash_seconds(path: Path) -> float:
     return probe_video_timestamps(path)[int(np.argmax(frames.mean(axis=1)))]
 
 
-def _tone_onset_seconds(path: Path, frequency: int) -> float:
-    """첫 오디오 스트림에서 해당 주파수 표식이 시작되는 컨테이너 시각을 찾는다."""
+def _tone_onset_from_first_sample(path: Path, frequency: int) -> float:
+    """첫 오디오 스트림의 첫 샘플부터 해당 주파수 표식이 시작될 때까지의 시간을 구한다."""
     band = f"bandpass=f={frequency}:width_type=h:w=60"
     result = subprocess.run(
         [
@@ -288,8 +292,21 @@ def _tone_onset_seconds(path: Path, frequency: int) -> float:
     samples = np.frombuffer(result.stdout, dtype="<f4")
     window = 96
     envelope = np.sqrt(np.convolve(np.square(samples), np.ones(window) / window, mode="same"))
-    onset = int(np.argmax(envelope > envelope.max() / 2))
-    return _start_time(path, "audio") + onset / 48000
+    return int(np.argmax(envelope > envelope.max() / 2)) / 48000
+
+
+def _tone_onset_seconds(path: Path, frequency: int) -> float:
+    """첫 오디오 스트림에서 해당 주파수 표식이 시작되는 컨테이너 시각을 찾는다."""
+    return _start_time(path, "audio") + _tone_onset_from_first_sample(path, frequency)
+
+
+def _external_click_seconds(project: _OffsetProject, path: Path) -> float:
+    return _tone_onset_seconds(path, 1000) - project.click_bias_seconds
+
+
+def _duration(path: Path, codec_type: str) -> float:
+    streams = probe_media(path)["streams"]
+    return float(next(stream for stream in streams if stream["codec_type"] == codec_type)["duration"])
 
 
 _MODES = [
@@ -311,7 +328,10 @@ def test_오디오가_늦게_시작한_원본도_외부_녹음을_화면과_같�
 
     assert match["status"] == "matched"
     assert _flash_seconds(output) == pytest.approx(_FLASH_SECONDS, abs=0.001)
-    assert _tone_onset_seconds(output, 1000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
 
 
 @pytest.mark.parametrize(("mode", "video_mode"), _MODES)
@@ -327,7 +347,12 @@ def test_녹음이_카메라_오디오보다_늦게_시작하면_앞을_무음�
     assert match["status"] == "matched"
     assert match["external_start_seconds"] < _AUDIO_DELAY_SECONDS
     assert _flash_seconds(output) == pytest.approx(_LEAD_FLASH_SECONDS, abs=0.001)
-    assert _tone_onset_seconds(output, 1000) == pytest.approx(_LEAD_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _LEAD_FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
+    # 앞 무음이 빠지면 외부 녹음이 앞당겨지는 만큼 출력 오디오도 짧아진다. 한 AAC 프레임 안의 차이만 허용한다.
+    assert _duration(output, "audio") == pytest.approx(_duration(offset_project.lead, "video"), abs=0.025)
 
 
 @pytest.mark.parametrize(("mode", "video_mode"), _MODES)
@@ -342,7 +367,10 @@ def test_영상이_늦게_시작한_원본의_외부_녹음_배치는_그대로_
 
     assert match["status"] == "matched"
     assert _flash_seconds(output) == pytest.approx(_FLASH_SECONDS, abs=0.001)
-    assert _tone_onset_seconds(output, 1000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
 
 
 @pytest.mark.parametrize("video_mode", ["auto", "encode"])
@@ -351,9 +379,13 @@ def test_믹스는_늦게_시작한_카메라_오디오를_원래_시각에_합�
     processed: Callable[[Path, str, str], _ProcessRun],
     video_mode: str,
 ) -> None:
-    output = Path(processed(offset_project.full_dir, "mix", video_mode).match(offset_project.late)["output"])
+    source = offset_project.late
+    output = Path(processed(offset_project.full_dir, "mix", video_mode).match(source)["output"])
 
-    assert _tone_onset_seconds(output, 3000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+    assert _tone_onset_seconds(output, 3000) == pytest.approx(
+        _tone_onset_seconds(source, 3000),
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
 
 
 @pytest.mark.parametrize("video_mode", ["auto", "encode"])
@@ -369,7 +401,10 @@ def test_폴백은_늦게_시작한_카메라_오디오의_부분_일치와_카�
     assert match["status"] == "partial"
     assert match["segments"][0]["video_start_seconds"] > 0
     assert _flash_seconds(output) == pytest.approx(_PARTIAL_FLASH_SECONDS, abs=0.001)
-    assert _tone_onset_seconds(output, 1000) == pytest.approx(_PARTIAL_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _PARTIAL_FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
     assert _tone_onset_seconds(output, 3000) == pytest.approx(
         _tone_onset_seconds(source, 3000),
         abs=_SYNC_TOLERANCE_SECONDS,
