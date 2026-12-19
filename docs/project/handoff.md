@@ -73,7 +73,9 @@
 ### 렌더와 운영
 
 - 출력 해상도·방향·프레임 타임스탬프/VFR은 원본을 유지한다. 기본 `auto`는 호환 원본 영상 스트림을 복사하므로 출력의 코덱·bitrate·color range가 카메라마다 다를 수 있고, 재인코딩 경로의 BT.709 HEVC 10-bit 50Mbps 프로파일은 고정되어 있다.
-- 재인코딩 출력의 primaries·transfer 태그는 FFmpeg 9.1에서 `-color_primaries bt709`, `-color_trc bt709` 옵션과 달리 원본 값을 따르는 것을 확인했다. 태그가 없는 원본은 `unknown`, BT.601 원본은 `smpte170m`으로 남고, matrix와 range는 BT.709 limited로 변환된다. 영상 스트림 복사 도입 전부터 있던 인코딩 경로의 동작이며 다른 FFmpeg 버전은 확인하지 않았다.
+- 재인코딩 출력의 primaries·transfer 태그는 FFmpeg 8.0.1과 9.1에서 `-color_primaries bt709`, `-color_trc bt709` 옵션과 달리 원본 값을 따르는 것을 확인했다. 태그가 없는 원본은 `unknown`, BT.601 원본은 `smpte170m`으로 남고, matrix와 range는 BT.709 limited로 변환된다. primaries 자체는 변환하지 않는다. 영상 스트림 복사 도입 전부터 있던 인코딩 경로의 동작이며 FFmpeg 8 미만은 확인 대상이 아니다.
+- 카메라 오디오가 영상보다 늦게 시작하는 원본은 출력에서 외부 오디오가 0초에 배치되어 카메라 오디오 시작 오프셋만큼 동기가 앞당겨진다. 복사와 재인코딩 모두 같은 기존 매칭·렌더 경로의 한계이며, 모든 스트림이 같은 시각에 시작하는 원본에는 영향이 없다.
+- 렌더는 `-movflags +faststart`로 출력 전체를 한 번 더 다시 쓰므로 복사 경로에서도 출력 크기만큼 추가 읽기·쓰기가 생긴다. 외장 디스크의 대용량 배치에서 이 비용을 실측하지 않았다.
 - MP4 muxer는 원본 영상 스트림의 timecode 메타데이터로 tmcd 트랙을 다시 만들 수 있다. 복사와 재인코딩 모두 같으며, 이 트랙이 다른 도구의 병합에 영향을 주는지는 검증하지 않았다.
 - 음량 안전 처리는 전체 replace와 전체 mix를 지원한다. fallback 여러 구간의 loudness 계약과 true-peak limiter/compressor는 지원하지 않는다.
 - auto mix의 스펙트럼 지표는 8kHz downsample을 사용하므로 4kHz 이상 고역의 음색이나 codec artifact를 직접 평가하지 않으며, 추천은 주관적인 음질 우열을 보증하지 않는다.

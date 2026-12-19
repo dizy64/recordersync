@@ -161,7 +161,7 @@ fallback의 기본 카메라/외부 음량은 각각 1.0이며 경계를 기본 
 
 - 원본 컨테이너가 MOV 또는 MP4
 - 영상 코덱이 `hvc1` 태그의 HEVC 또는 `avc1` 태그의 H.264
-- 화면 회전 메타데이터가 없음
+- 화면 회전·반전 메타데이터(display matrix)가 없음
 - HDR(HLG, PQ) 전달 특성이 아님
 - 색 기준(primaries)과 matrix가 BT.709이거나 지정되지 않음
 

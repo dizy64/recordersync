@@ -10,7 +10,7 @@ ffmpeg -version
 ffmpeg -hide_banner -encoders | rg 'hevc_videotoolbox|libx265'
 ```
 
-Python 3.14 이상과 `ffmpeg`, `ffprobe`가 PATH에 있어야 한다. VideoToolbox가 없으면 하드웨어 렌더는 실패하고 libx265 폴백을 시도하지만 처리 시간이 크게 늘어난다. 기본 `--video-mode auto`에서 원본 영상 스트림을 복사할 수 있는 영상은 영상 인코더를 사용하지 않는다.
+Python 3.14 이상과 FFmpeg 8 이상의 `ffmpeg`, `ffprobe`가 PATH에 있어야 한다. 재인코딩 경로의 색 범위·색 기준 변환은 FFmpeg 버전에 따라 달라지며 8.0.1과 9.1에서 검증했다. VideoToolbox가 없으면 하드웨어 렌더는 실패하고 libx265 폴백을 시도하지만 처리 시간이 크게 늘어난다. 기본 `--video-mode auto`에서 원본 영상 스트림을 복사할 수 있는 영상은 영상 인코더를 사용하지 않는다.
 
 ## 저장소 개발 환경
 
@@ -271,7 +271,7 @@ fallback은 영상 앞뒤와 승인 구간 사이에 카메라음을 쓰고, 승
 
 ### 영상 처리 방식 선택
 
-기본 `--video-mode auto`는 MOV·MP4 원본의 `hvc1` HEVC 또는 `avc1` H.264 스트림을 재인코딩 없이 복사한다. 회전 메타데이터, HLG·PQ HDR, BT.709가 아닌 primaries·matrix가 있으면 기존 HEVC 10-bit 50Mbps 경로로 재인코딩한다. 복사한 결과는 원본의 영상 bitrate, 색 범위, 프레임 타임스탬프를 그대로 가진다.
+기본 `--video-mode auto`는 MOV·MP4 원본의 `hvc1` HEVC 또는 `avc1` H.264 스트림을 재인코딩 없이 복사한다. 회전·반전 display matrix, HLG·PQ HDR, BT.709가 아닌 primaries·matrix가 있으면 기존 HEVC 10-bit 50Mbps 경로로 재인코딩한다. 복사한 결과는 원본의 영상 bitrate, 색 범위, 프레임 타임스탬프를 그대로 가진다.
 
 여러 카메라 출력을 TubeArchive 등에서 재인코딩 없이 병합하려면 코덱, 10-bit 화소 형식, BT.709 limited range를 맞추도록 재인코딩을 명시한다. 해상도와 프레임 레이트는 이 옵션으로 바뀌지 않는다.
 

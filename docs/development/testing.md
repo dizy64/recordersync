@@ -78,7 +78,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
 - 가로·세로 입력 모두 고정 scale/pad/crop/overlay 없이 원본 표시 해상도를 유지하는가
 - 고정 `-r` 없이 `-fps_mode:v passthrough`로 원본 프레임 타임스탬프를 유지하는가
-- `--video-mode auto`가 MOV/MP4, `hvc1`·`avc1`, 회전 없음, SDR, BT.709 또는 미지정 색 기준인 영상만 복사하고 차단 사유를 정해진 순서로 고르는가
+- `--video-mode auto`가 MOV/MP4, `hvc1`·`avc1`, display matrix 없음, SDR, BT.709 또는 미지정 색 기준인 영상만 복사하고 차단 사유를 정해진 순서로 고르는가
 - 복사 명령이 `-map 0:v:0 -c:v copy -tag:v <원본 태그>`만 쓰고 영상 필터·bitrate·pix_fmt·색 태그를 넣지 않는가
 - `copy`에서 복사할 수 없는 영상은 렌더와 mix 분석 전에 `error`가 되고, 복사 실행 실패는 libx265로 재시도하지 않는가
 - dry-run과 process가 `plan_video_processing()`으로 같은 영상 처리 판정을 쓰는가
@@ -178,9 +178,9 @@ CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 �
 - `--video-mode encode` process 결과가 180×320 세로, 24fps, HEVC 10-bit, AAC 48kHz를 유지하는가
 - VFR 원본의 프레임 타임스탬프가 재인코딩과 기본 복사 모두에서 유지되는가
 - 기본 `auto`가 호환 H.264·`hvc1` HEVC 원본의 영상 패킷 hash와 pts/dts, 색 범위·색 태그를 그대로 복사하고 cover image를 제외하는가
-- B-frame과 편집 목록이 있는 원본을 복사해도 흰 프레임과 외부 녹음 클릭의 시각 차이가 반 프레임 미만인가
-- 회전 메타데이터와 HLG 원본은 `auto`에서 재인코딩되고, `copy`에서는 출력 없이 `error`가 되는가
-- `encode`가 full range 8-bit 원본의 Y 값을 10-bit limited range로 실제 변환하는가
+- B-frame 지연 편집 목록과 영상 시작 오프셋 편집 목록이 있는 원본을 복사해도 첫 영상·오디오 시작 시각 차이가 원본과 같고, 흰 프레임과 외부 녹음 클릭의 시각 차이가 반 프레임 미만인가
+- 회전·상하 반전 display matrix, HLG, BT.601 원본은 `auto`에서 재인코딩되고, `copy`에서는 출력 없이 `error`가 되는가
+- `encode`가 회전·HLG 원본에 기존 변환을 적용하고, full range 8-bit 원본의 Y 값을 10-bit limited range로 실제 변환하는가
 - 원본/외부 볼륨 override와 HP80 mix가 합산 뒤 static gain·AAC 재검증을 통과하는가
 - auto dry-run이 두 원본을 float로 측정하고 렌더 없이 `mix_recommendation`만 보고하는가
 - auto 일반 실행이 추천 `MixPolicy`를 렌더에 적용하고 최종 AAC 음량 검증까지 통과하는가

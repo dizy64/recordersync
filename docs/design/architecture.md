@@ -52,7 +52,7 @@ CLI와 다른 애플리케이션은 `pipeline.py` 또는 `api.py`를 호출한�
 
 의존 방향은 CLI/API → pipeline/domain → media/render다. 매칭 도메인이 CLI나 subprocess를 import하는 역방향 의존성을 만들지 않는다.
 
-CLI pipeline과 공개 API는 `build_render_plan()`을 공유한다. 이 경계에서 매칭의 영상 경로와 실제 `VideoInfo.path`가 같은지 확인해 다른 영상에 매칭 결과를 적용하지 않는다. pipeline은 배치의 세션 ID 인덱스를 한 번 만들고 영상별 계획 생성에서 재사용한다.
+CLI pipeline과 공개 API는 `build_render_plan()`을 공유한다. 영상 처리 방식의 기본값은 CLI와 같은 `auto`다. 호출자가 `RenderPlan`을 직접 만들면 기존 동작을 유지하도록 재인코딩이 기본이며, 복사를 지정해도 복사 조건을 만족하지 않으면 생성 단계에서 거부한다. 이 경계에서 매칭의 영상 경로와 실제 `VideoInfo.path`가 같은지 확인해 다른 영상에 매칭 결과를 적용하지 않는다. pipeline은 배치의 세션 ID 인덱스를 한 번 만들고 영상별 계획 생성에서 재사용한다.
 
 CLI pipeline과 공개 `match_videos()`는 영상별 probe·특징 추출·매칭의 `MediaError`/`ValueError`를 해당 영상의 `error` 결과로 격리한다. 반면 세션 타임라인 생성 실패는 모든 영상에 영향을 주는 배치 선행 조건이므로 호출자에게 예외를 전달한다.
 
@@ -141,9 +141,9 @@ FFmpeg `atempo`에 그대로 전달하므로 1보다 크면 외부 음원을 빠
 |---|---|
 | ffprobe `format_name`에 `mov`와 `mp4`가 모두 있음 | ISO BMFF 계열만 MP4로 다시 담을 때 timestamp·edit list 의미가 유지된다. TS·Matroska는 timestamp 모델이 달라 제외한다 |
 | `hevc`+`hvc1` 또는 `h264`+`avc1` | 파라미터 세트가 sample entry에 있는 태그만 Apple·브라우저 재생과 다른 도구의 concat에서 안전하다. `hev1`은 제외한다 |
-| display matrix 회전 0 | 회전을 픽셀에 적용하는 현재 출력 계약은 디코딩이 필요하다 |
+| display matrix 없음 | 회전·반전을 픽셀에 적용하는 현재 출력 계약은 디코딩이 필요하다. FFmpeg MOV/MP4 demuxer는 단위 행렬이 아닌 matrix만 노출하므로 각도가 0인 상하 반전도 존재 여부로 막는다 |
 | transfer가 HLG·PQ가 아님 | SDR 출력 계약에는 톤 변환이 필요하다 |
-| primaries·matrix가 BT.709 또는 미지정 | 다른 색 기준을 BT.709로 표시하려면 변환이 필요하다 |
+| primaries·matrix가 BT.709 또는 미지정 | 출력 계약이 BT.709 SDR이므로 다른 색 기준은 복사하지 않는다. 재인코딩 경로가 실제로 변환하는 범위는 FFmpeg 버전에 따라 다르며 [인수인계](../project/handoff.md)의 알려진 한계를 따른다 |
 
 color range는 판정에 쓰지 않는다. 복사는 full/limited range 값과 태그를 그대로 보존하므로 화면 표시가 바뀌지 않는다. 다른 카메라 출력과 range를 맞춰야 하는 소비자는 `encode`를 명시한다. `copy`는 같은 판정에서 복사할 수 없는 영상을 렌더하지 않고 `error`로 남기며, `encode`는 판정 없이 항상 재인코딩한다.
 

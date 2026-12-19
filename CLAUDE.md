@@ -32,7 +32,7 @@
 
 - 출력: MP4, 회전 적용 후 원본 표시 해상도와 프레임 타임스탬프/VFR 유지
 - 영상 처리: `--video-mode auto` 기본값은 호환 원본 스트림을 복사하고, `encode`는 항상 재인코딩하며, `copy`는 복사할 수 없는 영상을 렌더하지 않고 `error`로 남긴다.
-- 복사 조건: MOV/MP4, `hvc1` HEVC 또는 `avc1` H.264, 회전 없음, HDR 아님, primaries·matrix가 BT.709 또는 미지정. 복사는 color range를 바꾸지 않는다.
+- 복사 조건: MOV/MP4, `hvc1` HEVC 또는 `avc1` H.264, 회전·반전 display matrix 없음, HDR 아님, primaries·matrix가 BT.709 또는 미지정. 복사는 color range를 바꾸지 않는다.
 - 인코딩: HEVC 10-bit, VideoToolbox 50Mbps, BT.709 SDR limited range, `hvc1`
 - 오디오: AAC 48kHz 256kbps
 - VideoToolbox 실패 시 libx265 10-bit 폴백. 스트림 복사 실패는 재인코딩으로 재시도하지 않는다.

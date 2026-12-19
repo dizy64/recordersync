@@ -31,6 +31,7 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 - auto mix는 명시적 opt-in이며 수동 component/음량 정책과 함께 사용할 수 없다. 외부 음원을 boost하거나 장비명으로 분기하지 않는다.
 - `mix_recommendation`은 알 수 없는 필드를 거부하는 v2 스키마와 호환되지 않으므로 REPORT_VERSION 3과 별도 스키마로 분리한다. v2 스키마 파일은 기존 계약 그대로 보존한다.
 - 기본 process 출력이 항상 HEVC 10-bit 50Mbps였던 동작에서 호환 원본 스트림 복사로 바뀐다. 복사 결과는 원본의 코덱·bitrate·color range를 유지하므로 이전처럼 규격을 맞춘 출력이 필요하면 `--video-mode encode`를 명시한다. 공개 API `build_render_plan()`의 기본값도 CLI와 같은 `auto`다.
+- `--video-mode auto`는 회전·반전 display matrix가 있는 영상을 복사하지 않고 화면 변환을 적용해 재인코딩한다.
 - `--video-mode copy`는 복사할 수 없는 영상을 다른 방식으로 바꾸지 않고 `error`로 남긴다. 스트림 복사 실행 실패는 libx265로 재시도하지 않는다.
 - `video_processing`은 알 수 없는 필드를 거부하는 v3 스키마와 호환되지 않으므로 REPORT_VERSION 4와 별도 스키마로 분리하고 v3·v2 스키마를 보존한다.
 - 분석 재사용 입력은 영상 처리 판정에 필요한 스트림 정보를 담는 `analysis_inputs` v3로 바뀐다. 이전 분석 리포트는 재사용을 거부하므로 `analyze --report`를 다시 실행한다.
