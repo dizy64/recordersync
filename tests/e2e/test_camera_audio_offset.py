@@ -26,6 +26,9 @@ _FLASH_SECONDS = 2.0
 _PARTIAL_FLASH_SECONDS = 7.5
 _LEAD_FLASH_SECONDS = 5.25
 _AFTER_VIDEO_AUDIO_SECONDS = 8.0
+# FFmpeg AAC 인코더는 첫 디코딩 샘플을 priming 1024샘플만큼 앞당긴다. 그만큼 늦게 자르고 늦게 두어
+# 첫 디코딩 샘플을 격자 위에 둔다.
+_AAC_PRIMING_SECONDS = 1024 / 48000
 # 한 프레임(24fps 약 42ms)이 어긋나면 실패하도록 반 프레임보다 작게 둔다.
 _SYNC_TOLERANCE_SECONDS = 0.02
 _NOISE = "anoisesrc=color=pink:seed={seed}:duration={duration}:sample_rate=48000:amplitude=0.5"
@@ -39,6 +42,7 @@ class _OffsetProject:
     full_dir: Path
     partial_dir: Path
     late: Path
+    late_aac: Path
     early: Path
     lead: Path
     partial_late: Path
@@ -73,7 +77,14 @@ def _flash_video(duration: float, drawn_at: float, *, start: float = 0.0) -> tup
     return source, chain
 
 
-def _encode_camera(output: Path, audio_inputs: list[str], audio_graph: str, video: tuple[str, str]) -> None:
+def _encode_camera(
+    output: Path,
+    audio_inputs: list[str],
+    audio_graph: str,
+    video: tuple[str, str],
+    *,
+    audio_codec: str = "pcm_s16le",
+) -> None:
     video_source, video_chain = video
     video_input = len(audio_inputs)
     _ffmpeg(
@@ -94,8 +105,11 @@ def _encode_camera(output: Path, audio_inputs: list[str], audio_graph: str, vide
         "ultrafast",
         "-bf",
         "2",
+        # FFmpeg 6.1은 MOV에 기본 CFR을 적용해 늦게 시작한 영상의 앞을 복제 프레임으로 채운다.
+        "-fps_mode:v",
+        "passthrough",
         "-c:a",
-        "pcm_s16le",
+        audio_codec,
         str(output),
     )
 
@@ -151,6 +165,17 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         f"{camera_audio},atrim=start=3.5:end=9,asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS}/TB",
         _flash_video(6.0, _FLASH_SECONDS),
     )
+    # AAC 원본도 ffprobe 오디오 start_time이 첫 디코딩 샘플이어야 매칭 기준과 맞는다. FFmpeg가 만든 MOV는
+    # priming을 건너뛰지 않으므로 그 샘플은 priming의 첫 샘플이다.
+    late_aac = full_dir / "late-aac.mov"
+    _encode_camera(
+        late_aac,
+        [recorder_noise, camera_marker],
+        f"{camera_audio},atrim=start={3.5 + _AAC_PRIMING_SECONDS}:end=9,"
+        f"asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS + _AAC_PRIMING_SECONDS}/TB",
+        _flash_video(6.0, _FLASH_SECONDS),
+        audio_codec="aac",
+    )
     # 영상 트랙만 늦게 시작한다. 이때 출력 0초는 카메라 오디오 첫 샘플이다.
     early = full_dir / "early.mov"
     _encode_camera(
@@ -197,7 +222,7 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         _flash_video(6.0, _FLASH_SECONDS),
     )
 
-    for delayed_audio in (late, lead, partial_late):
+    for delayed_audio in (late, late_aac, lead, partial_late):
         assert _start_time(delayed_audio, "audio") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
         assert _start_time(delayed_audio, "video") == pytest.approx(0.0, abs=0.001)
     assert _start_time(early, "video") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
@@ -209,6 +234,7 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         full_dir,
         partial_dir,
         late,
+        late_aac,
         early,
         lead,
         partial_late,
@@ -339,16 +365,20 @@ _MODES = [
     for mode in ("replace", "mix", "fallback")
     for video_mode in ("auto", "encode")
 ]
+_LATE_SOURCES = pytest.mark.parametrize("late_source", ["late", "late_aac"])
 
 
+@_LATE_SOURCES
 @pytest.mark.parametrize(("mode", "video_mode"), _MODES)
 def test_오디오가_늦게_시작한_원본도_외부_녹음을_화면과_같은_시각에_둔다(
     offset_project: _OffsetProject,
     processed: Callable[[Path, str, str], _ProcessRun],
     mode: str,
     video_mode: str,
+    late_source: str,
 ) -> None:
-    match = processed(offset_project.full_dir, mode, video_mode).match(offset_project.late)
+    source = getattr(offset_project, late_source)
+    match = processed(offset_project.full_dir, mode, video_mode).match(source)
     output = Path(match["output"])
 
     assert match["status"] == "matched"
@@ -398,13 +428,15 @@ def test_영상이_늦게_시작한_원본의_외부_녹음_배치는_그대로_
     )
 
 
+@_LATE_SOURCES
 @pytest.mark.parametrize("video_mode", ["auto", "encode"])
 def test_믹스는_늦게_시작한_카메라_오디오를_원래_시각에_합산한다(
     offset_project: _OffsetProject,
     processed: Callable[[Path, str, str], _ProcessRun],
     video_mode: str,
+    late_source: str,
 ) -> None:
-    source = offset_project.late
+    source = getattr(offset_project, late_source)
     output = Path(processed(offset_project.full_dir, "mix", video_mode).match(source)["output"])
 
     assert _tone_onset_seconds(output, 3000) == pytest.approx(
