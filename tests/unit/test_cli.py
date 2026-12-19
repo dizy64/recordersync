@@ -1512,8 +1512,15 @@ def test_메인은_파일_서술자_경로로_연_원본을_리포트로_쓰지_
     finally:
         os.close(descriptor)
 
+    # macOS의 /dev/fd는 devfs 폴더라 쓰기 가능 폴더 검사에서 먼저 거부된다.
+    # Linux의 /dev/fd/N은 /proc/self/fd/N 매직 링크로 실제 원본 경로가 되어 원본 보호 검사에서 거부된다.
+    expected_reason = (
+        "--report must be in a writable folder"
+        if sys.platform == "darwin"
+        else "Report path must not replace source media"
+    )
     assert exit_code == 1
-    assert "--report must be in a writable folder" in capsys.readouterr().err
+    assert expected_reason in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
     assert video.read_bytes() == b"source video"
 
