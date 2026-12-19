@@ -980,18 +980,23 @@ def _publish_new_output(temp_output: Path, output_path: Path) -> None:
 
     표준 라이브러리에는 대상을 교체하지 않는 이름 변경이 없다. 그래서 `O_EXCL`로 출력 이름을 먼저 차지한 뒤
     그 빈 자리만 원자 교체한다. 하드 링크로 공개하는 방법은 exFAT처럼 링크를 지원하지 않는 외장 디스크에서
-    실패한다. 차지한 뒤 교체 전까지 다른 프로세스가 그 자리를 교체하는 경쟁은 막지 못한다.
+    실패한다. 차지한 뒤 교체 전까지 다른 프로세스가 그 자리를 교체하는 경쟁은 막지 못한다. 다만 공개에 실패하면
+    차지한 자리와 같은 파일일 때만 되돌려 그 사이 다른 프로세스가 둔 파일은 지우지 않는다.
     """
 
     try:
         descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as exc:
         raise FileExistsError(f"Output already exists: {output_path}") from exc
-    os.close(descriptor)
+    try:
+        placeholder = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
     try:
         temp_output.replace(output_path)
     except OSError:
-        output_path.unlink(missing_ok=True)
+        if file_identity(output_path) == (placeholder.st_dev, placeholder.st_ino):
+            output_path.unlink(missing_ok=True)
         raise
 
 
