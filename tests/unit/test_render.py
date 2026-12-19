@@ -50,7 +50,13 @@ def _session() -> RecordingSession:
     )
 
 
-def _video(*, portrait: bool = False, hdr: bool = False, audio_channels: int = 2) -> VideoInfo:
+def _video(
+    *,
+    portrait: bool = False,
+    hdr: bool = False,
+    audio_channels: int = 2,
+    audio_start_seconds: float = 0.0,
+) -> VideoInfo:
     return VideoInfo(
         path=Path("clip.mov"),
         duration_seconds=30.0,
@@ -59,6 +65,7 @@ def _video(*, portrait: bool = False, hdr: bool = False, audio_channels: int = 2
         has_audio=True,
         color_transfer="arib-std-b67" if hdr else "bt709",
         audio_channels=audio_channels,
+        audio_start_seconds=audio_start_seconds,
     )
 
 
@@ -1084,6 +1091,156 @@ def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용�
     assert joined.count("acrossfade=d=0.05") == 4
     assert "amix" not in joined
     assert "atrim=duration=30" in joined
+
+
+@pytest.mark.parametrize(
+    ("external_start", "tempo_ratio", "expected_seek", "expected_lead"),
+    [
+        # 매칭 0초는 카메라 오디오 첫 샘플이므로 출력 0초에는 그만큼 앞선 외부 녹음이 와야 한다.
+        (3.5, 1.0, "-ss 3 ", None),
+        (3.5, 1.002, "-ss 2.999 ", None),
+        # 앞당길 녹음이 없으면 출력 타임라인에서 모자란 만큼 무음으로 채운다.
+        (0.2, 1.0, "-ss 0 ", "adelay=delays=300:all=1,apad"),
+        (0.2, 2.0, "-ss 0 ", "adelay=delays=400:all=1,apad"),
+    ],
+)
+def test_교체_명령은_늦게_시작한_카메라_오디오에_맞춰_외부_녹음을_배치한다(
+    external_start: float,
+    tempo_ratio: float,
+    expected_seek: str,
+    expected_lead: str | None,
+) -> None:
+    plan = RenderPlan(
+        video=_video(audio_start_seconds=0.5),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=external_start,
+        tempo_ratio=tempo_ratio,
+    )
+
+    joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+    assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
+    if expected_lead is None:
+        assert "adelay" not in joined
+    else:
+        assert expected_lead in joined
+
+
+def test_믹스_명령은_카메라_오디오를_원래_시작_시각에_두고_합산한다() -> None:
+    plan = RenderPlan(
+        video=_video(audio_start_seconds=0.5),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=3.5,
+        tempo_ratio=1.0,
+        mode=RenderMode.MIX,
+    )
+
+    joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+    assert "-ss 3 -f concat -safe 0 -i concat.txt" in joined
+    assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,apad,atrim=duration=30" in joined
+
+
+def test_음량_분석_명령은_렌더와_같은_카메라_오디오_시작_보정을_측정한다() -> None:
+    plan = RenderPlan(
+        video=_video(audio_start_seconds=0.5),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=0.2,
+        tempo_ratio=1.0,
+        mode=RenderMode.MIX,
+        audio_level_policy=_audio_level_policy(),
+    )
+
+    joined = " ".join(FFmpegCommandBuilder().build_audio_analysis(plan, Path("concat.txt")))
+
+    assert "-ss 0 -f concat -safe 0 -i concat.txt" in joined
+    assert "aresample=48000,adelay=delays=300:all=1,apad" in joined
+    assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,apad" in joined
+
+
+def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카메라음을_늦춘다() -> None:
+    second_session = RecordingSession(
+        "session-002",
+        (AudioChunk(Path("second.wav"), 60, 48_000, 2, "pcm_f32le", None),),
+    )
+    plan = RenderPlan(
+        video=_video(audio_start_seconds=0.5),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=10.0,
+        tempo_ratio=1.0,
+        mode=RenderMode.FALLBACK,
+        segments=(
+            RenderSegment(_session(), 2.0, 10.0, 3.0, 1.0),
+            RenderSegment(second_session, 8.0, 5.0, 2.0, 1.0),
+        ),
+    )
+
+    joined = " ".join(
+        FFmpegCommandBuilder().build(
+            plan,
+            {"session-001": Path("first.txt"), "session-002": Path("second.txt")},
+        )
+    )
+
+    assert "-ss 10 -f concat -safe 0 -i first.txt" in joined
+    assert "-ss 5 -f concat -safe 0 -i second.txt" in joined
+    camera = "[0:a:0]asetpts=PTS-STARTPTS,adelay=delays=500:all=1,atrim=start="
+    assert f"{camera}0:end=2.55," in joined
+    assert f"{camera}5.45:end=8.55," in joined
+    assert f"{camera}10.45:end=30," in joined
+    assert joined.count("adelay") == 3
+
+
+@pytest.mark.parametrize(
+    ("external_start", "expected_seek", "expected_external"),
+    [
+        (3.5, "-ss 3 ", "atempo=1,atrim=duration=3.5,"),
+        (0.2, "-ss 0 ", "atempo=1,adelay=delays=300:all=1,atrim=duration=3.5,"),
+    ],
+)
+def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_이전까지_외부_녹음으로_채운다(
+    external_start: float,
+    expected_seek: str,
+    expected_external: str,
+) -> None:
+    plan = RenderPlan(
+        video=_video(audio_start_seconds=0.5),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=external_start,
+        tempo_ratio=1.0,
+        mode=RenderMode.FALLBACK,
+        segments=(RenderSegment(_session(), 0.0, external_start, 3.0, 1.0),),
+    )
+
+    joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+    assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
+    assert expected_external in joined
+    assert "[0:a:0]asetpts=PTS-STARTPTS,adelay=delays=500:all=1,atrim=start=3.45:end=30," in joined
+    assert joined.count("atrim=start=") == 1
+
+
+@pytest.mark.parametrize("mode", [RenderMode.REPLACE, RenderMode.MIX, RenderMode.FALLBACK])
+def test_카메라_오디오가_입력과_함께_시작하면_지연_필터를_넣지_않는다(mode: RenderMode) -> None:
+    plan = RenderPlan(
+        video=_video(),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=0.2,
+        tempo_ratio=1.0,
+        mode=mode,
+        segments=(RenderSegment(_session(), 0.0, 0.2, 3.0, 1.0),) if mode is RenderMode.FALLBACK else (),
+    )
+
+    joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+    assert "-ss 0.2 -f concat" in joined
+    assert "adelay" not in joined
 
 
 def test_폴백_렌더_계획은_카메라_오디오와_겹치지_않는_구간을_요구한다() -> None:

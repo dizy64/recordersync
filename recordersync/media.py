@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,6 +46,8 @@ class VideoInfo:
     has_display_transform: bool = False
     color_primaries: str | None = None
     color_space: str | None = None
+    # 카메라 오디오 첫 샘플의 출력 시각이다. 매칭은 이 샘플을 0초로 보므로 렌더가 이만큼 외부 녹음을 늦춘다.
+    audio_start_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.duration_seconds <= 0:
@@ -55,6 +58,10 @@ class VideoInfo:
             raise ValueError("audio_channels must be > 0")
         if not self.has_audio and self.audio_channels is not None:
             raise ValueError("audio_channels requires has_audio")
+        if not math.isfinite(self.audio_start_seconds) or self.audio_start_seconds < 0:
+            raise ValueError("audio_start_seconds must be a finite number >= 0")
+        if not self.has_audio and self.audio_start_seconds != 0:
+            raise ValueError("audio_start_seconds requires has_audio")
 
     @property
     def is_portrait(self) -> bool:
@@ -141,6 +148,34 @@ def _positive_float(value: object, field: str) -> float:
     if parsed <= 0:
         raise MediaError(f"Invalid {field}: {parsed}")
     return parsed
+
+
+def _optional_seconds(value: object, field: str) -> float | None:
+    if value is None:
+        return None
+    try:
+        parsed = float(str(value))
+    except ValueError as exc:
+        raise MediaError(f"Invalid {field}: {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise MediaError(f"Invalid {field}: {parsed}")
+    return parsed
+
+
+def _audio_start_seconds(file_format: dict[str, Any], audio_stream: dict[str, Any] | None) -> float:
+    """카메라 오디오 첫 샘플이 입력 컨테이너 시작에서 떨어진 시간.
+
+    FFmpeg는 입력 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이 출력 0초다.
+    시작 시각을 밝히지 않는 원본은 기존처럼 0초로 본다.
+    """
+
+    if audio_stream is None:
+        return 0.0
+    audio_start = _optional_seconds(audio_stream.get("start_time"), "audio start_time")
+    container_start = _optional_seconds(file_format.get("start_time"), "start_time")
+    if audio_start is None or container_start is None:
+        return 0.0
+    return max(0.0, audio_start - container_start)
 
 
 class FFmpegTools:
@@ -240,6 +275,7 @@ class FFmpegTools:
             has_display_transform=_has_display_transform(video_stream),
             color_primaries=_optional_text(video_stream.get("color_primaries")),
             color_space=_optional_text(video_stream.get("color_space")),
+            audio_start_seconds=_audio_start_seconds(file_format, audio_stream),
         )
 
     def extract_features(self, path: Path) -> FloatArray:
