@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -76,28 +77,35 @@ def _discover_files(directory: Path, extensions: frozenset[str]) -> list[Path]:
 def file_identity(path: Path) -> tuple[int, int] | None:
     """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
     try:
-        stat = path.stat()
+        status = path.stat()
     except OSError:
         return None
-    return stat.st_dev, stat.st_ino
+    return status.st_dev, status.st_ino
 
 
 def opened_file_identity(path: Path) -> tuple[int, int] | None:
-    """path를 열어 얻은 서술자의 파일 식별자. 열 수 없으면 경로 stat 식별자를 쓴다.
+    """일반 파일이면 열어 얻은 서술자의 파일 식별자를, 그 밖에는 경로 stat 식별자를 쓴다.
 
     macOS의 `/dev/fd/N`은 경로 stat이 실제 파일과 다른 장치 번호를 돌려주지만 연 서술자는 실제 파일을
-    가리킨다. 사용자가 지정해 서술자 경로일 수 있는 리포트 경로에만 쓰고, 폴더 스캔에는 쓰지 않는다.
+    가리킨다. FIFO·장치는 열면 쓰는 쪽의 데이터를 가로채거나 부작용이 생길 수 있으므로 열지 않는다.
+    사용자가 지정해 서술자 경로일 수 있는 리포트 경로에만 쓰고, 폴더 스캔에는 쓰지 않는다.
     """
 
     try:
+        status = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(status.st_mode):
+        return status.st_dev, status.st_ino
+    try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
     except OSError:
-        return file_identity(path)
+        return status.st_dev, status.st_ino
     try:
-        status = os.fstat(descriptor)
+        opened = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    return status.st_dev, status.st_ino
+    return opened.st_dev, opened.st_ino
 
 
 def is_source_media_file(

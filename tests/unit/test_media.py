@@ -18,6 +18,7 @@ from recordersync.media import (
     discover_audio_files,
     discover_video_files,
     is_source_media_file,
+    opened_file_identity,
 )
 from recordersync.models import AudioChunk, RecordingSession
 
@@ -253,3 +254,14 @@ def test_원본_판정은_원본을_연_파일_서술자_경로도_같은_파일
         assert is_source_media_file(Path(f"/dev/fd/{descriptor}"), (video_dir,))
     finally:
         os.close(descriptor)
+
+
+def test_열린_파일_식별자는_FIFO를_열지_않는다(tmp_path: Path) -> None:
+    # 쓰는 쪽이 기다리는 FIFO를 검증에서 열었다 닫으면 실제 읽기 전에 데이터가 사라진다.
+    fifo = tmp_path / "analysis.fifo"
+    os.mkfifo(fifo)
+
+    with patch("recordersync.media.os.open", side_effect=AssertionError("FIFO를 열었다")):
+        identity = opened_file_identity(fifo)
+
+    assert identity == (fifo.stat().st_dev, fifo.stat().st_ino)
