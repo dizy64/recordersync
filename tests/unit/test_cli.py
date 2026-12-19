@@ -1069,13 +1069,16 @@ def test_메인_처리는_기본_처리_리포트_경로인_입력_분석_리포
     assert analysis_path.read_text(encoding="utf-8") == "{}"
 
 
-@pytest.mark.parametrize("target", [".", "video/clip.mov/report.json", "video/clip.mov/sub/report.json"])
+@pytest.mark.parametrize(
+    "target", [".", "video/clip.mov/report.json", "video/clip.mov/sub/report.json", "dangling/report.json"]
+)
 def test_메인은_폴더이거나_파일_아래인_리포트_경로를_분석_전에_거부한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     target: str,
 ) -> None:
     video_dir, audio_dir, video, _ = _source_media(tmp_path)
+    (tmp_path / "dangling").symlink_to(tmp_path / "missing")
     pipeline = MagicMock()
 
     with (
@@ -1110,11 +1113,14 @@ def test_메인_처리는_폴더인_기본_리포트_경로를_분석_전에_거
     pipeline.analyze.assert_not_called()
 
 
-@pytest.mark.parametrize("use_output_dir", [False, True])
+@pytest.mark.parametrize(
+    ("use_output_dir", "report_name"), [(False, "recordersync-report.json"), (True, "RecorderSync-Report.json")]
+)
 def test_메인_분석은_기본_처리_리포트_경로에_분석_리포트를_저장하지_않는다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     use_output_dir: bool,
+    report_name: str,
 ) -> None:
     video_dir, audio_dir, _, _ = _source_media(tmp_path)
     output_dir = tmp_path / "out" if use_output_dir else video_dir / "replace"
@@ -1133,7 +1139,7 @@ def test_메인_분석은_기본_처리_리포트_경로에_분석_리포트를_
                 str(audio_dir),
                 *output_args,
                 "--report",
-                str(output_dir / "recordersync-report.json"),
+                str(output_dir / report_name),
             ]
         )
 

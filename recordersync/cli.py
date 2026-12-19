@@ -515,9 +515,16 @@ def _is_file_location(path: Path) -> bool:
     if path.is_dir():
         return False
     ancestor = path.parent
-    while not ancestor.exists() and ancestor != ancestor.parent:
+    # 끊어진 심볼릭 링크는 없는 경로처럼 보이지만 그 아래에 폴더를 만들 수 없다.
+    while not ancestor.exists() and not ancestor.is_symlink() and ancestor != ancestor.parent:
         ancestor = ancestor.parent
     return ancestor.is_dir()
+
+
+def _may_be_same_path(first: Path, second: Path) -> bool:
+    """아직 없는 경로도 대소문자 무시 파일 시스템에서 같은 위치가 될 수 있으면 참이다."""
+
+    return _same_file(first, second) or str(first.resolve()).casefold() == str(second.resolve()).casefold()
 
 
 def _validate_report_option(
@@ -547,7 +554,7 @@ def _validate_report_option(
             parser.error("default process report path must be in a writable folder; pass a different --report")
         parser.error("--report must be in a writable folder")
     # 분석 리포트를 이 위치에 두면 추천 process 명령의 기본 리포트가 그 입력을 덮어쓰게 되어 실행이 거부된다.
-    if args.command == "analyze" and _same_file(report_path, output_dir / PROCESS_REPORT_NAME):
+    if args.command == "analyze" and _may_be_same_path(report_path, output_dir / PROCESS_REPORT_NAME):
         parser.error("analyze --report must not be the default process report path")
     analysis_report = getattr(args, "analysis_report", None)
     if analysis_report is None or not _same_file(analysis_report, report_path):
