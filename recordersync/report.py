@@ -83,6 +83,7 @@ _KOREAN_REASON_PREFIXES = {
     ),
     "Invalid duration: ": "영상 길이가 올바르지 않습니다: ",
     "FFmpeg video stream copy failed: ": "원본 영상 스트림 복사에 실패했습니다: ",
+    "Failed to publish output: ": "출력 파일을 공개하지 못했습니다: ",
 }
 
 _VIDEO_DECISION_REASONS = {

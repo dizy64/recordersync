@@ -1155,7 +1155,27 @@ def test_렌더러는_덮어쓰기_없이_공개에_실패하면_차지한_출�
     with (
         patch.object(renderer, "_run", side_effect=run),
         patch.object(Path, "replace", side_effect=PermissionError("denied")),
-        pytest.raises(PermissionError),
+        pytest.raises(RenderError, match="Failed to publish output: denied"),
+    ):
+        renderer.render(plan)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_렌더러는_덮어쓰기_공개에_실패하면_영상별_렌더_오류로_남긴다(tmp_path: Path) -> None:
+    # 공개 단계의 OSError가 그대로 올라가면 배치 전체가 멈추므로 다른 렌더 실패와 같은 영상별 오류로 바꾼다.
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        patch.object(Path, "replace", side_effect=PermissionError("denied")),
+        pytest.raises(RenderError, match="Failed to publish output: denied"),
     ):
         renderer.render(plan)
 

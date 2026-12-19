@@ -646,6 +646,7 @@ def test_매칭_리포트는_렌더_계획_검증_사유를_번역한다() -> No
             "Output path must not overwrite source recorder audio",
             "출력 경로는 원본 레코더 오디오를 덮어쓸 수 없습니다.",
         ),
+        ("Failed to publish output: denied", "출력 파일을 공개하지 못했습니다: denied"),
     ],
 )
 def test_매칭_리포트는_출력_경로_거부_사유를_번역한다(reason: str, translated: str) -> None:

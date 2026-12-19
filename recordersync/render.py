@@ -1128,10 +1128,16 @@ class FFmpegRenderer:
                         )
             # 렌더 중 원본 폴더에 같은 이름의 영상이나 출력 자리에 폴더가 생겼을 수 있으므로 공개 직전에 다시 확인한다.
             _raise_for_output_target(plan.output_path, sources)
-            if plan.overwrite:
-                temp_output.replace(plan.output_path)
-            else:
-                _publish_new_output(temp_output, plan.output_path)
+            try:
+                if plan.overwrite:
+                    temp_output.replace(plan.output_path)
+                else:
+                    _publish_new_output(temp_output, plan.output_path)
+            except FileExistsError:
+                raise
+            except OSError as exc:
+                # 공간 부족이나 확인 뒤 생긴 폴더처럼 공개 단계의 실패가 배치를 멈추지 않도록 영상별 오류로 남긴다.
+                raise RenderError(f"Failed to publish output: {exc}") from exc
             return RenderedOutput(plan.output_path, audio_levels)
         finally:
             temp_output.unlink(missing_ok=True)
