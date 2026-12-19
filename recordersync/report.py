@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -142,6 +143,33 @@ _RECOMMENDATION_REASONS = {
         RecommendationReason.ERROR: "An analysis error prevents an automatic processing recommendation.",
     },
 }
+
+
+def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+    """JSON을 같은 폴더의 임시 파일에 쓴 뒤 원자 교체한다.
+
+    대상 파일을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않고,
+    쓰기 도중 실패해도 기존 리포트가 반쯤 쓰인 채로 남지 않는다.
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(payload, temporary, ensure_ascii=False, indent=2)
+            temporary.write("\n")
+        temporary_path.replace(path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _translate_reason(reason: str | None, language: ReportLanguage) -> str | None:
@@ -526,5 +554,4 @@ class MatchReport:
         return "\n".join(lines)
 
     def write(self, path: Path, *, language: ReportLanguage = ReportLanguage.KO) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{self.to_json(language=language)}\n", encoding="utf-8")
+        write_json_atomic(path, self.to_dict(language=language))

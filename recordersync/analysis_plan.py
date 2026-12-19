@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import tempfile
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -20,7 +19,7 @@ from recordersync.models import (
     MatchStatus,
     RecordingSession,
 )
-from recordersync.report import MatchReport, ReportLanguage
+from recordersync.report import MatchReport, ReportLanguage, write_json_atomic
 
 if TYPE_CHECKING:
     from recordersync.pipeline import AnalysisBundle
@@ -113,27 +112,6 @@ def _analysis_inputs(bundle: AnalysisBundle) -> dict[str, object]:
     }
 
 
-def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary:
-            temporary_path = Path(temporary.name)
-            json.dump(payload, temporary, ensure_ascii=False, indent=2)
-            temporary.write("\n")
-        temporary_path.replace(path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
-
-
 def write_analysis_report(
     report: MatchReport,
     bundle: AnalysisBundle,
@@ -145,7 +123,7 @@ def write_analysis_report(
 
     payload = report.to_dict(language=language)
     payload["analysis_inputs"] = _analysis_inputs(bundle)
-    _write_json_atomic(path, payload)
+    write_json_atomic(path, payload)
 
 
 def _mapping(value: object, field: str) -> dict[str, Any]:

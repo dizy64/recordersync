@@ -41,6 +41,19 @@ from recordersync.video_processing import (
 )
 
 
+def test_처리_리포트는_하드_링크로_연결된_기존_파일의_내용을_바꾸지_않고_교체한다(tmp_path: Path) -> None:
+    linked = tmp_path / "linked.bin"
+    linked.write_bytes(b"linked data")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(linked)
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert linked.read_bytes() == b"linked data"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["linked.bin", "report.json"]
+
+
 def test_매칭_리포트는_세션과_매칭과_요약을_직렬화한다() -> None:
     session = RecordingSession(
         "session-001",
