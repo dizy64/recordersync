@@ -17,12 +17,14 @@ from recordersync.render import (
     resolve_output_path,
 )
 from recordersync.sessions import group_recording_sessions
+from recordersync.video_processing import VideoMode
 
 __all__ = (
     "MixPolicy",
     "RenderMode",
     "RenderPlan",
     "RenderSegment",
+    "VideoMode",
     "build_render_plan",
     "discover_sessions",
     "match_videos",

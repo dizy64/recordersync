@@ -17,11 +17,15 @@ flowchart LR
     P -->|partial| L[Fallback render plan]
     P -->|no safe segment| R[JSON report only]
     H -->|unmatched or ambiguous| R
-    I --> J[FFmpeg VideoToolbox]
-    L --> J
+    I --> M{Video mode decision}
+    L --> M
+    M -->|compatible stream| C2[FFmpeg video stream copy]
+    M -->|encode| J[FFmpeg VideoToolbox]
+    M -->|copy requested but blocked| R
     J -->|failure| K[libx265 fallback]
     J --> O[Atomic MP4 publish]
     K --> O
+    C2 --> O
     O --> R
 ```
 
@@ -36,18 +40,19 @@ CLI와 다른 애플리케이션은 `pipeline.py` 또는 `api.py`를 호출한�
 | `matching.py` | 특징 생성, FFT NCC, confidence, drift | `match_video_features()` |
 | `recommendation.py` | 매칭 결과의 보수적인 처리 모드 추천 | `recommend_mode()` |
 | `media.py` | 파일 탐색, ffprobe, PCM/특징 추출 | `FFmpegTools`, `VideoInfo` |
+| `video_processing.py` | 영상 스트림 복사 가능 여부와 `--video-mode` 판정 정책 | `VideoMode`, `decide_video_processing()` |
 | `audio_levels.py` | 음량 측정값, static gain 판정, 최종 출력 검증 정책 | `AudioLevelPolicy`, `decide_static_gain()`, `validate_output_metrics()` |
 | `mix_analysis.py` | 두 원본의 float 음량·스펙트럼·stereo 측정과 보수적인 mix 정책 추천 | `FFmpegMixAnalyzer`, `recommend_auto_mix()` |
 | `render.py` | mix 정책, 매칭의 렌더 계획 변환, concat 매니페스트, FFmpeg 명령, 원자적 출력 | `MixPolicy`, `build_render_plan()`, `RenderPlan`, `FFmpegRenderer` |
 | `report.py` | 버전 있는 JSON 계약 | `MatchReport` |
 | `analysis_plan.py` | 분석 입력 지문 저장·검증과 번들 복원 | `write_analysis_report()`, `load_analysis_report()` |
-| `pipeline.py` | 디렉터리 단위 분석·처리 orchestration | `RecorderSyncPipeline` |
+| `pipeline.py` | 디렉터리 단위 분석·처리 orchestration, dry-run과 공유하는 영상 처리 판정 | `RecorderSyncPipeline`, `plan_video_processing()` |
 | `api.py` | TubeArchive 등 외부 소비자를 위한 얇은 API | `discover_sessions()`, `match_videos()`, `build_render_plan()` |
 | `cli.py` | argparse, 출력, 종료 코드 | `main()` |
 
 의존 방향은 CLI/API → pipeline/domain → media/render다. 매칭 도메인이 CLI나 subprocess를 import하는 역방향 의존성을 만들지 않는다.
 
-CLI pipeline과 공개 API는 `build_render_plan()`을 공유한다. 이 경계에서 매칭의 영상 경로와 실제 `VideoInfo.path`가 같은지 확인해 다른 영상에 매칭 결과를 적용하지 않는다. pipeline은 배치의 세션 ID 인덱스를 한 번 만들고 영상별 계획 생성에서 재사용한다.
+CLI pipeline과 공개 API는 `build_render_plan()`을 공유한다. 영상 처리 방식의 기본값은 CLI와 같은 `auto`다. 호출자가 `RenderPlan`을 직접 만들면 기존 동작을 유지하도록 재인코딩이 기본이며, 복사를 지정해도 복사 조건을 만족하지 않으면 생성 단계에서 거부한다. 이 경계에서 매칭의 영상 경로와 실제 `VideoInfo.path`가 같은지 확인해 다른 영상에 매칭 결과를 적용하지 않는다. pipeline은 배치의 세션 ID 인덱스를 한 번 만들고 영상별 계획 생성에서 재사용한다.
 
 CLI pipeline과 공개 `match_videos()`는 영상별 probe·특징 추출·매칭의 `MediaError`/`ValueError`를 해당 영상의 `error` 결과로 격리한다. 반면 세션 타임라인 생성 실패는 모든 영상에 영향을 주는 배치 선행 조건이므로 호출자에게 예외를 전달한다.
 
@@ -128,6 +133,24 @@ FFmpeg `atempo`에 그대로 전달하므로 1보다 크면 외부 음원을 빠
 
 세션 조각은 절대 경로를 사용한 임시 concat demuxer 매니페스트로 연결한다. 상대 경로를 사용하면 임시 매니페스트 디렉터리를 기준으로 해석되므로 금지한다.
 
+### 영상 처리 방식
+
+`build_render_plan()`은 `decide_video_processing()`으로 영상마다 복사와 재인코딩 중 하나를 정한다. 기본 `auto`는 아래 조건을 모두 만족하면 원본 첫 영상 스트림을 `-c:v copy`로 복사하고, 하나라도 어긋나면 재인코딩한다. 여러 조건이 어긋나면 컨테이너, 코덱, 회전, HDR, 색 기준 순서의 첫 사유를 기록한다.
+
+| 조건 | 이유 |
+|---|---|
+| ffprobe `format_name`에 `mov`와 `mp4`가 모두 있음 | ISO BMFF 계열만 MP4로 다시 담을 때 timestamp·edit list 의미가 유지된다. TS·Matroska는 timestamp 모델이 달라 제외한다 |
+| `hevc`+`hvc1` 또는 `h264`+`avc1` | 파라미터 세트가 sample entry에 있는 태그만 Apple·브라우저 재생과 다른 도구의 concat에서 안전하다. `hev1`은 제외한다 |
+| display matrix 없음 | 회전·반전을 픽셀에 적용하는 현재 출력 계약은 디코딩이 필요하다. FFmpeg MOV/MP4 demuxer는 단위 행렬이 아닌 matrix만 노출하므로 각도가 0인 상하 반전도 존재 여부로 막는다 |
+| transfer가 HLG·PQ가 아님 | SDR 출력 계약에는 톤 변환이 필요하다 |
+| primaries·matrix가 BT.709 또는 미지정 | 출력 계약이 BT.709 SDR이므로 다른 색 기준은 복사하지 않는다. 재인코딩 경로가 실제로 변환하는 범위는 FFmpeg 버전에 따라 다르며 [인수인계](../project/handoff.md)의 알려진 한계를 따른다 |
+
+color range는 판정에 쓰지 않는다. 복사는 full/limited range 값과 태그를 그대로 보존하므로 화면 표시가 바뀌지 않는다. 다른 카메라 출력과 range를 맞춰야 하는 소비자는 `encode`를 명시한다. `copy`는 같은 판정에서 복사할 수 없는 영상을 렌더하지 않고 `error`로 남기며, `encode`는 판정 없이 항상 재인코딩한다.
+
+복사 명령은 `-map 0:v:0`으로 첫 영상 스트림만 고르고 `-c:v copy -tag:v <원본 태그>`만 지정한다. FFmpeg는 스트림 복사에서 유효한 원본 태그를 보통 유지하지만, 판정 근거와 같은 태그를 명시해 버전별 muxer 기본값(HEVC는 `hev1`)에 의존하지 않는다. 영상 필터, `-b:v`, `-pix_fmt`, `-fps_mode`, 색 태그는 넣지 않는다. cover image와 제조사 data track은 매핑하지 않는다. 다만 MP4 muxer는 영상 스트림의 timecode 메타데이터로 tmcd 트랙을 다시 만들 수 있으며, 이는 재인코딩 경로와 같은 동작이다. 오디오 필터와 AAC 인코딩, 음량 검증은 인코딩 경로와 같다.
+
+### 인코딩 프로파일
+
 | 항목 | 값 |
 |---|---|
 | 컨테이너 | MP4 |
@@ -159,13 +182,13 @@ maximum_safe_gain_db = maximum_true_peak_dbtp - measured_true_peak_dbtp
 
 `fallback`에서는 승인 구간별 녹음 세션 concat 입력을 만들고 영상 시간축 순서로 오디오 조각을 구성한다. 승인 구간은 외부 레코더음, 영상 앞뒤와 구간 사이는 카메라음이다. 경계 클릭을 줄이기 위해 양쪽을 기본 50ms 확장해 `acrossfade`하고, 마지막에 영상 길이로 `apad/atrim`한다. 카메라와 레코더의 mono/stereo 차이가 필터 연결을 깨뜨리지 않도록 각 조각을 48kHz stereo로 정규화한다. 카메라음 기본 볼륨은 1.0, 외부음은 1.0이며 사용자가 두 옵션으로 조정할 수 있다. 겹치는 구간, 영상 경계를 넘는 구간, 없는 세션 참조는 FFmpeg 실행 전에 거부한다.
 
-렌더는 숨김 임시 파일에 먼저 쓰고 성공한 뒤 최종 경로로 원자적으로 이동한다. VideoToolbox가 실패하면 임시 파일을 제거하고 libx265로 재시도한다. 최종 파일이 이미 있으면 `--overwrite` 없이는 시작하지 않는다.
+렌더는 숨김 임시 파일에 먼저 쓰고 성공한 뒤 최종 경로로 원자적으로 이동한다. VideoToolbox가 실패하면 임시 파일을 제거하고 libx265로 재시도한다. 스트림 복사가 실패하면 임시 파일을 제거하고 재인코딩하지 않은 채 오류로 끝낸다. 사용자가 복사를 기대한 영상을 조용히 50Mbps 재인코딩 결과로 바꾸지 않기 위해서다. 최종 파일이 이미 있으면 `--overwrite` 없이는 시작하지 않는다.
 
-기본 출력명은 `OUTPUT_DIR/<원본 stem>.mp4`다. `--output-prefix`와 `--output-suffix`는 사용자가 전달한 경우에만 stem 앞뒤에 적용한다. 두 값에 `/`, `\\`, NUL을 허용하지 않아 출력 디렉터리 탈출을 막는다. 계산된 출력 경로와 원본 경로가 같으면 `--overwrite`가 있어도 렌더 전에 거부한다.
+기본 출력명은 `OUTPUT_DIR/<원본 stem>.mp4`다. `--output-prefix`와 `--output-suffix`는 사용자가 전달한 경우에만 stem 앞뒤에 적용한다. 두 값에 `/`, `\\`, NUL을 허용하지 않아 출력 디렉터리 탈출을 막는다. 영상 탐색은 VIDEO_DIR 바로 아래만 보므로 그 폴더에 이미 있는 지원 영상은 모두 원본이다. 계산된 출력이 원본과 같은 파일이거나 원본 폴더에 이미 있는 지원 영상이면 `--overwrite`가 있어도 렌더 전에 거부한다. 같은 폴더의 `clip.mov` 출력 `clip.mp4`가 다른 원본인 경우, 대소문자를 구분하지 않는 파일 시스템의 `CLIP.MP4`, 분석 리포트를 재사용하는 동안 추가된 원본, 이전 실행이 원본 폴더에 남긴 출력이 모두 이 기준에 걸린다. 경로 문자열 대신 파일·폴더 식별자(`st_dev`, `st_ino`)로 비교하고, 원본 식별자는 `SourceVideoIndex`로 배치당 한 번만 모아 출력마다 한 번씩만 조회한다. 다른 폴더의 하드 링크는 임시 파일의 원자 교체가 원본 데이터를 바꾸지 않지만 같은 파일이므로 보수적으로 거부한다. dry-run과 process는 `plan_output_path()`로 이 판정을 공유한다. 렌더러는 렌더 시작과 원자 교체 직전에 자기 원본 폴더를 기준으로 다시 확인해 렌더 중 추가된 원본도 교체하지 않는다. 교체 직전 확인과 교체 사이의 짧은 경쟁 구간은 남는다.
 
 ## 리포트 버전과 국제화
 
-리포트 v3는 v2의 `partial` 상태, `coverage_ratio`, 시간순 `segments`, 처리 모드 추천을 유지하고 auto mix의 `mix_recommendation`을 추가한다. JSON 키, 상태, 수치 필드는 언어와 무관한 자동화 계약이다. `language`은 사람이 읽는 `reason`과 `recommendation_reason`의 언어를 나타내며 `ko/en`만 지원한다. 번역은 직렬화 경계에서만 수행하므로 내부 매칭·오류 사유는 안정적인 영어 원문을 유지한다. 알 수 없는 FFmpeg 진단은 정보 손실을 막기 위해 번역하지 않는다.
+리포트 v4는 v2의 `partial` 상태, `coverage_ratio`, 시간순 `segments`, 처리 모드 추천과 v3의 auto mix `mix_recommendation`을 유지하고, process 결과에 영상별 `video_processing`을 추가한다. JSON 키, 상태, 수치 필드는 언어와 무관한 자동화 계약이다. `language`은 사람이 읽는 `reason`, `recommendation_reason`, `video_processing.reason`의 언어를 나타내며 `ko/en`만 지원한다. 번역은 직렬화 경계에서만 수행하므로 내부 매칭·오류 사유는 안정적인 영어 원문을 유지한다. 알 수 없는 FFmpeg 진단은 정보 손실을 막기 위해 번역하지 않는다.
 
 ## 오류와 자동화 계약
 
@@ -177,7 +200,7 @@ maximum_safe_gain_db = maximum_true_peak_dbtp - measured_true_peak_dbtp
 
 파이프라인은 선택된 오디오·영상 경로와 각 단계의 `(current, total, item)`을 선택적 콜백으로 전달한다. CLI는 이를 stderr에 표시한다. `analyze`의 기본 stdout은 전체 성공률과 파일별 매칭 여부·confidence 백분율·실패 사유·권장 모드를 포함하며 파일명은 basename으로 제한한다. 마지막에는 배치 권장 명령 또는 처리 보류 사유를 표시한다. `analyze --json`, `process` stdout, `--report` 파일만 기존 상세 JSON 계약을 사용한다. 인자 없이 실행하면 파일을 탐색하지 않고 최상위 도움말만 출력한다.
 
-분석 `--report` 파일에는 별도 버전의 `analysis_inputs`를 추가한다. 오디오 조각과 영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수, 번역 전 매칭 결과를 저장한다. `process --analysis-report`는 모든 지문과 `VIDEO_DIR` 소속을 검증한 뒤 `AnalysisBundle`을 복원한다. 하나라도 바뀌면 stale 결과를 렌더하거나 자동 재분석하지 않고 종료 코드 1로 실패한다. 리포트 쓰기는 임시 파일을 완성한 뒤 원자 이동한다.
+분석 `--report` 파일에는 별도 버전의 `analysis_inputs`를 추가한다. 오디오 조각과 영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수, 영상 처리 판정에 필요한 컨테이너·코덱·태그·회전·색 기준, 번역 전 매칭 결과를 저장한다. `process --analysis-report`는 모든 지문과 `VIDEO_DIR` 소속을 검증한 뒤 `AnalysisBundle`을 복원한다. 하나라도 바뀌면 stale 결과를 렌더하거나 자동 재분석하지 않고 종료 코드 1로 실패한다. 리포트 쓰기는 임시 파일을 완성한 뒤 원자 이동한다.
 
 ## 성능 기준
 

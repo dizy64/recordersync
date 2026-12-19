@@ -39,6 +39,12 @@ class VideoInfo:
     has_audio: bool
     color_transfer: str | None = None
     audio_channels: int | None = None
+    container_format: str | None = None
+    video_codec: str | None = None
+    video_codec_tag: str | None = None
+    has_display_transform: bool = False
+    color_primaries: str | None = None
+    color_space: str | None = None
 
     def __post_init__(self) -> None:
         if self.duration_seconds <= 0:
@@ -99,6 +105,32 @@ def _first_stream(payload: dict[str, Any], stream_type: str) -> dict[str, Any] |
         (stream for stream in streams if isinstance(stream, dict) and stream.get("codec_type") == stream_type),
         None,
     )
+
+
+def _optional_text(value: object) -> str | None:
+    return str(value) if value not in (None, "") else None
+
+
+def _has_display_transform(video_stream: dict[str, Any]) -> bool:
+    """회전·반전처럼 화면에 표시할 때 적용할 변환이 있는지 판단한다.
+
+    FFmpeg MOV/MP4 demuxer는 단위 행렬이 아닌 display matrix만 side data로 노출하므로
+    각도가 0인 상하 반전도 존재 여부로 잡는다. 구형 ffprobe의 rotate 태그도 함께 본다.
+    해석할 수 없는 rotate 값은 변환이 없다고 단정할 수 없으므로 변환이 있는 것으로 본다.
+    """
+    side_data = video_stream.get("side_data_list")
+    if isinstance(side_data, list) and any(
+        isinstance(item, dict) and item.get("side_data_type") == "Display Matrix" for item in side_data
+    ):
+        return True
+    tags = video_stream.get("tags")
+    raw_rotation = tags.get("rotate") if isinstance(tags, dict) else None
+    if raw_rotation is None:
+        return False
+    try:
+        return round(float(str(raw_rotation))) % 360 != 0
+    except OverflowError, ValueError:
+        return True
 
 
 def _positive_float(value: object, field: str) -> float:
@@ -202,6 +234,12 @@ class FFmpegTools:
             has_audio=audio_stream is not None,
             color_transfer=(str(video_stream["color_transfer"]) if video_stream.get("color_transfer") else None),
             audio_channels=audio_channels,
+            container_format=_optional_text(file_format.get("format_name")),
+            video_codec=_optional_text(video_stream.get("codec_name")),
+            video_codec_tag=_optional_text(video_stream.get("codec_tag_string")),
+            has_display_transform=_has_display_transform(video_stream),
+            color_primaries=_optional_text(video_stream.get("color_primaries")),
+            color_space=_optional_text(video_stream.get("color_space")),
         )
 
     def extract_features(self, path: Path) -> FloatArray:

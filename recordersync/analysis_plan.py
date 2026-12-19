@@ -26,8 +26,8 @@ if TYPE_CHECKING:
     from recordersync.pipeline import AnalysisBundle
 
 
-ANALYSIS_INPUT_VERSION = 2
-_REPORT_SCHEMA_NAME = "recordersync-report-v3.schema.json"
+ANALYSIS_INPUT_VERSION = 3
+_REPORT_SCHEMA_NAME = "recordersync-report-v4.schema.json"
 
 
 def _fingerprint(path: Path) -> dict[str, object]:
@@ -60,6 +60,12 @@ def _video_payload(video: VideoInfo) -> dict[str, object]:
         "has_audio": video.has_audio,
         "color_transfer": video.color_transfer,
         "audio_channels": video.audio_channels,
+        "container_format": video.container_format,
+        "video_codec": video.video_codec,
+        "video_codec_tag": video.video_codec_tag,
+        "has_display_transform": video.has_display_transform,
+        "color_primaries": video.color_primaries,
+        "color_space": video.color_space,
     }
 
 
@@ -268,6 +274,12 @@ def _load_video(value: object, index: int) -> VideoInfo:
         has_audio=_boolean(payload.get("has_audio"), f"{field}.has_audio"),
         color_transfer=_optional_string(payload.get("color_transfer"), f"{field}.color_transfer"),
         audio_channels=_optional_integer(payload.get("audio_channels"), f"{field}.audio_channels"),
+        container_format=_optional_string(payload.get("container_format"), f"{field}.container_format"),
+        video_codec=_optional_string(payload.get("video_codec"), f"{field}.video_codec"),
+        video_codec_tag=_optional_string(payload.get("video_codec_tag"), f"{field}.video_codec_tag"),
+        has_display_transform=_boolean(payload.get("has_display_transform"), f"{field}.has_display_transform"),
+        color_primaries=_optional_string(payload.get("color_primaries"), f"{field}.color_primaries"),
+        color_space=_optional_string(payload.get("color_space"), f"{field}.color_space"),
     )
 
 
@@ -331,7 +343,10 @@ def load_analysis_report(path: Path, *, expected_video_dir: Path) -> AnalysisBun
     inputs = _mapping(raw_inputs, "analysis_inputs")
     version = _integer(inputs.get("version"), "analysis_inputs.version")
     if version != ANALYSIS_INPUT_VERSION:
-        raise ValueError(f"Unsupported analysis input version: {version}")
+        # 이전 계획에는 영상 복사 판정에 필요한 probe 정보가 없다. 조용히 다시 probe하지 않고 재분석을 요구한다.
+        raise ValueError(
+            f"Unsupported analysis input version: {version}; run analyze again to create a reusable report"
+        )
     _validate_report_schema(payload)
 
     sessions = tuple(

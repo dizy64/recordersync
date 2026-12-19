@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -20,8 +20,16 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
-from recordersync.media import VideoInfo
+from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
+    copy_unavailable_message,
+    decide_video_processing,
+)
 
 
 class RenderError(RuntimeError):
@@ -77,6 +85,13 @@ DEFAULT_MIX_POLICY = MixPolicy(
     audio_level_policy=DEFAULT_MIX_AUDIO_LEVEL_POLICY,
 )
 
+# RenderPlan을 직접 만드는 호출자는 기존처럼 영상을 인코딩한다. 자동 판정은 build_render_plan()이 수행한다.
+ENCODE_VIDEO_PROCESSING = VideoProcessingDecision(
+    VideoMode.ENCODE,
+    VideoMethod.ENCODE,
+    VideoDecisionReason.ENCODE_REQUESTED,
+)
+
 _MIX_AUDIO_FILTER = "[camera][external]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"
 
 
@@ -126,8 +141,10 @@ class RenderPlan:
     crossfade_seconds: float = 0.05
     audio_level_policy: AudioLevelPolicy | None = None
     output_audio_gain_db: float | None = None
+    video_processing: VideoProcessingDecision = ENCODE_VIDEO_PROCESSING
 
     def __post_init__(self) -> None:
+        self._validate_video_processing()
         if self.external_start_seconds < 0:
             raise ValueError("external_start_seconds must be >= 0")
         if not 0.5 <= self.tempo_ratio <= 2.0:
@@ -175,6 +192,15 @@ class RenderPlan:
                 raise ValueError("render segment exceeds video duration")
             previous_end = segment.video_end_seconds
 
+    def _validate_video_processing(self) -> None:
+        if self.video_processing.method is None:
+            raise ValueError("render plan requires a video processing method")
+        if (
+            self.video_processing.method is VideoMethod.COPY
+            and decide_video_processing(self.video, VideoMode.COPY).method is not VideoMethod.COPY
+        ):
+            raise ValueError("video stream cannot be copied without conversion")
+
     @property
     def resolved_segments(self) -> tuple[RenderSegment, ...]:
         if self.segments:
@@ -206,6 +232,60 @@ def validate_output_affix(value: str) -> str:
     if "/" in value or "\\" in value or "\x00" in value:
         raise ValueError("output prefix/suffix must not contain a path separator")
     return value
+
+
+SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+@dataclass(frozen=True, slots=True)
+class SourceVideoIndex:
+    """출력이 원본 영상을 교체하는지 판정하는 원본 파일·폴더 식별자.
+
+    영상 탐색은 원본 폴더 바로 아래만 보므로 그 폴더에 이미 있는 지원 영상은 모두 원본이다.
+    그래서 같은 이름, 대소문자만 다른 이름(`CLIP.MP4`), 배치의 다른 원본, 분석 리포트를
+    재사용하는 동안이나 렌더 중에 추가된 원본을 한 기준으로 막는다. 다른 폴더의 하드 링크는
+    원자 교체가 원본 데이터를 바꾸지 않지만 같은 파일이므로 보수적으로 거부한다.
+    출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만든다.
+    """
+
+    paths: frozenset[Path]
+    file_ids: frozenset[tuple[int, int]]
+    directory_ids: frozenset[tuple[int, int]]
+
+    @classmethod
+    def from_paths(cls, source_paths: Iterable[Path]) -> SourceVideoIndex:
+        discovered = tuple(source_paths)
+        file_ids = (_file_id(path) for path in discovered)
+        # 링크 대상이 아니라 영상이 발견된 폴더를 보호한다.
+        directory_ids = (_file_id(directory) for directory in {path.parent for path in discovered})
+        return cls(
+            frozenset(path.resolve() for path in discovered),
+            frozenset(file_id for file_id in file_ids if file_id is not None),
+            frozenset(directory_id for directory_id in directory_ids if directory_id is not None),
+        )
+
+    def protects(self, output_path: Path) -> bool:
+        if output_path.resolve() in self.paths:
+            return True
+        # 조회할 수 없는 출력은 교체할 기존 파일이 없거나, 상위 폴더에 접근할 수 없어 렌더도 그 위치에 쓰지 못한다.
+        output_id = _file_id(output_path)
+        if output_id is None:
+            return False
+        if output_id in self.file_ids:
+            return True
+        return (
+            output_path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
+            and _file_id(output_path.parent) in self.directory_ids
+        )
 
 
 def resolve_output_path(
@@ -264,6 +344,7 @@ def build_render_plan(
     output_prefix: str = "",
     output_suffix: str = "",
     audio_level_policy: AudioLevelPolicy | None = None,
+    video_mode: VideoMode = VideoMode.AUTO,
 ) -> RenderPlan:
     """승인된 매칭과 미디어 메타데이터를 검증하고 렌더 계획으로 변환한다."""
 
@@ -285,6 +366,9 @@ def build_render_plan(
         raise ValueError("Only matched or partial audio can be rendered")
     if match.video_path != video.path:
         raise ValueError("Match video path does not match supplied video")
+    video_processing = decide_video_processing(video, video_mode)
+    if video_processing.method is None:
+        raise ValueError(copy_unavailable_message(video_processing.reason))
 
     if isinstance(session, RecordingSession):
         session_by_id: Mapping[str, RecordingSession] = {session.id: session}
@@ -346,6 +430,7 @@ def build_render_plan(
         overwrite=overwrite,
         segments=render_segments if mode is RenderMode.FALLBACK else (),
         audio_level_policy=resolved_audio_level_policy,
+        video_processing=video_processing,
     )
 
 
@@ -450,7 +535,10 @@ class FFmpegCommandBuilder:
         *,
         software_fallback: bool = False,
     ) -> list[str]:
-        filters = _video_filter(plan.video)
+        copy_video = plan.video_processing.method is VideoMethod.COPY
+        if copy_video and software_fallback:
+            raise ValueError("video stream copy has no software fallback")
+        filters = [] if copy_video else _video_filter(plan.video)
         segments = plan.resolved_segments
         if plan.mode is RenderMode.FALLBACK:
             fallback_filters, audio_label = self._fallback_audio_filters(plan, segments)
@@ -472,8 +560,6 @@ class FFmpegCommandBuilder:
                 filters.append(f"{audio_label}volume={format_ffmpeg_number(plan.output_audio_gain_db)}dB[aout]")
                 audio_label = "[aout]"
 
-        video_codec = "libx265" if software_fallback else "hevc_videotoolbox"
-        pixel_format = "yuv420p10le" if software_fallback else "p010le"
         command = [
             self.ffmpeg_path,
             "-hide_banner",
@@ -505,27 +591,10 @@ class FFmpegCommandBuilder:
                 "-filter_complex",
                 ";".join(filters),
                 "-map",
-                "[vout]",
+                "0:v:0" if copy_video else "[vout]",
                 "-map",
                 audio_label,
-                "-c:v",
-                video_codec,
-                "-b:v",
-                "50M",
-                "-pix_fmt",
-                pixel_format,
-                "-fps_mode:v",
-                "passthrough",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-colorspace",
-                "bt709",
-                "-color_range",
-                "tv",
-                "-tag:v",
-                "hvc1",
+                *self._video_output_options(plan, software_fallback=software_fallback),
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -538,6 +607,33 @@ class FFmpegCommandBuilder:
             command.extend(["-preset", "medium"])
         command.extend(["-movflags", "+faststart", str(plan.output_path)])
         return command
+
+    @staticmethod
+    def _video_output_options(plan: RenderPlan, *, software_fallback: bool) -> list[str]:
+        if plan.video_processing.method is VideoMethod.COPY:
+            # 복사 판정이 hvc1/avc1 태그만 허용한다. FFmpeg는 스트림 복사에서 유효한 원본 태그를 보통 유지하지만,
+            # 판정 근거와 같은 태그를 명시해 FFmpeg 버전별 muxer 기본값(HEVC는 hev1)에 의존하지 않는다.
+            return ["-c:v", "copy", "-tag:v", str(plan.video.video_codec_tag)]
+        return [
+            "-c:v",
+            "libx265" if software_fallback else "hevc_videotoolbox",
+            "-b:v",
+            "50M",
+            "-pix_fmt",
+            "yuv420p10le" if software_fallback else "p010le",
+            "-fps_mode:v",
+            "passthrough",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-tag:v",
+            "hvc1",
+        ]
 
     def build_audio_analysis(
         self,
@@ -843,8 +939,9 @@ class FFmpegRenderer:
         return self.render_with_report(plan).output_path
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
-        if plan.output_path.resolve() == plan.video.path.resolve():
-            raise ValueError("Output path must not overwrite the source video")
+        sources = SourceVideoIndex.from_paths((plan.video.path,))
+        if sources.protects(plan.output_path):
+            raise ValueError(SOURCE_OVERWRITE_REASON)
         if plan.output_path.exists() and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
         plan.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -897,9 +994,12 @@ class FFmpegRenderer:
                     effective_plan = replace(temp_plan, output_audio_gain_db=decision.applied_gain_db)
 
                 try:
-                    hardware = self._run(self.command_builder.build(effective_plan, manifest_paths))
-                    if hardware.returncode != 0:
+                    primary = self._run(self.command_builder.build(effective_plan, manifest_paths))
+                    if primary.returncode != 0:
                         temp_output.unlink(missing_ok=True)
+                        if effective_plan.video_processing.method is VideoMethod.COPY:
+                            # 복사 판정은 렌더 전에 확정한다. 실행 실패를 재인코딩으로 숨기지 않는다.
+                            raise RenderError(f"FFmpeg video stream copy failed: {primary.stderr.strip()}")
                         software = self._run(
                             self.command_builder.build(
                                 effective_plan,
@@ -951,6 +1051,9 @@ class FFmpegRenderer:
                             "Final AAC validation failed",
                             audio_levels,
                         )
+            # 렌더 중 원본 폴더에 같은 이름의 영상이 들어왔을 수 있으므로 원자 교체 직전에 다시 확인한다.
+            if sources.protects(plan.output_path):
+                raise ValueError(SOURCE_OVERWRITE_REASON)
             temp_output.replace(plan.output_path)
             return RenderedOutput(plan.output_path, audio_levels)
         finally:

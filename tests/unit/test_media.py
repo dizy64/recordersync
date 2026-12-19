@@ -85,6 +85,77 @@ def test_영상_분석은_해상도와_오디오와_색상_정보를_읽는다(t
     assert info.color_transfer == "arib-std-b67"
 
 
+def _probe_video_payload(video_stream: dict[str, object], *, format_name: str = "mov,mp4,m4a,3gp,3g2,mj2") -> str:
+    payload = {
+        "format": {"duration": "10", "format_name": format_name},
+        "streams": [
+            {"codec_type": "video", "width": 1728, "height": 3072, **video_stream},
+            {"codec_type": "audio", "channels": 2},
+            {"codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}},
+        ],
+    }
+    return json.dumps(payload)
+
+
+def test_영상_분석은_스트림_복사_판정에_필요한_코덱과_색_정보를_읽는다(tmp_path: Path) -> None:
+    video = tmp_path / "clip.mp4"
+    video.touch()
+    stdout = _probe_video_payload(
+        {
+            "codec_name": "hevc",
+            "codec_tag_string": "hvc1",
+            "color_transfer": "bt709",
+            "color_primaries": "bt709",
+            "color_space": "bt709",
+            "color_range": "pc",
+        }
+    )
+    completed = CompletedProcess(["ffprobe"], 0, stdout=stdout, stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        info = FFmpegTools().probe_video(video)
+
+    assert info.container_format == "mov,mp4,m4a,3gp,3g2,mj2"
+    assert info.video_codec == "hevc"
+    assert info.video_codec_tag == "hvc1"
+    assert info.has_display_transform is False
+    assert info.color_primaries == "bt709"
+    assert info.color_space == "bt709"
+
+
+# FFmpeg MOV/MP4 demuxer는 단위 행렬이 아닌 display matrix만 side data로 노출한다.
+_VFLIP_MATRIX = "\n00000000:        65536           0           0\n00000001:            0      -65536           0\n"
+_VFLIP_SIDE_DATA = {"side_data_type": "Display Matrix", "rotation": 0, "displaymatrix": _VFLIP_MATRIX}
+
+
+@pytest.mark.parametrize(
+    ("video_stream", "expected"),
+    [
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}, True),
+        ({"side_data_list": [_VFLIP_SIDE_DATA]}, True),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": "sideways"}]}, True),
+        ({"tags": {"rotate": "90"}}, True),
+        ({"tags": {"rotate": "sideways"}}, True),
+        ({"tags": {"rotate": "0"}}, False),
+        ({"side_data_list": [{"side_data_type": "Content light level metadata"}]}, False),
+        ({}, False),
+    ],
+)
+def test_영상_분석은_display_matrix_유무로_화면_변환_필요_여부를_판단한다(
+    tmp_path: Path,
+    video_stream: dict[str, object],
+    expected: bool,
+) -> None:
+    video = tmp_path / "clip.mov"
+    video.touch()
+    completed = CompletedProcess(["ffprobe"], 0, stdout=_probe_video_payload(video_stream), stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        info = FFmpegTools().probe_video(video)
+
+    assert info.has_display_transform is expected
+
+
 def test_영상_분석은_오디오_채널_수가_없으면_거부한다(tmp_path: Path) -> None:
     video = tmp_path / "clip.mov"
     video.touch()

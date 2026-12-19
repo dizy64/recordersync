@@ -44,6 +44,25 @@ class DriftSyntheticProject:
     audio_dir: Path
 
 
+@dataclass(frozen=True, slots=True)
+class StreamCopySyntheticProject:
+    video_dir: Path
+    audio_dir: Path
+    compatible_h264: Path
+    compatible_hevc: Path
+    delayed_video: Path
+    rotated: Path
+    flipped: Path
+    hlg: Path
+    bt601: Path
+
+
+# 카메라 영상은 레코더 3초 지점부터 잘라 만들므로 레코더 5초의 클릭은 영상 2초의 흰 프레임과 같은 순간이다.
+STREAM_COPY_FLASH_SECONDS = 2.0
+# 영상 트랙만 늦게 시작해 MP4 편집 목록에 빈 구간이 생기는 원본의 시작 오프셋.
+STREAM_COPY_VIDEO_DELAY_SECONDS = 0.5
+
+
 def run_command(command: list[str], *, timeout: int = FFMPEG_TIMEOUT_SECONDS) -> str:
     result = subprocess.run(
         command,
@@ -509,3 +528,214 @@ def drift_synthetic_project(tmp_path_factory: pytest.TempPathFactory) -> DriftSy
         ]
     )
     return DriftSyntheticProject(video_dir, audio_dir)
+
+
+def _ffmpeg(*arguments: str) -> None:
+    run_command(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *arguments])
+
+
+def _camera_clip_inputs(recorder: Path) -> tuple[str, ...]:
+    return (
+        "-ss",
+        "3",
+        "-t",
+        "6",
+        "-i",
+        str(recorder),
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=180x320:rate=24:duration=6",
+    )
+
+
+def _flash_filter(color_parameters: str, *, video_delay_seconds: float = 0.0) -> str:
+    """흰 프레임을 그린 뒤 영상 시각만 밀어 컨테이너 시각 STREAM_COPY_FLASH_SECONDS에 오게 한다."""
+    drawn_at = STREAM_COPY_FLASH_SECONDS - video_delay_seconds
+    delay = f"setpts=PTS+{video_delay_seconds}/TB," if video_delay_seconds else ""
+    return (
+        "[1:v]format=yuv420p,"
+        "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
+        f"enable='between(t,{drawn_at},{drawn_at + 0.04})',"
+        f"{delay}setparams={color_parameters}[v]"
+    )
+
+
+@pytest.fixture(scope="module")
+def stream_copy_project(tmp_path_factory: pytest.TempPathFactory) -> StreamCopySyntheticProject:
+    """영상 스트림 복사 판정과 복사 결과를 검증할 공개 합성 원본을 만든다."""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg and ffprobe are required")
+
+    root = tmp_path_factory.mktemp("recordersync-stream-copy-e2e")
+    video_dir = root / "video"
+    audio_dir = root / "audio"
+    video_dir.mkdir()
+    audio_dir.mkdir()
+    recorder = audio_dir / "REC.wav"
+    cover = root / "cover.png"
+    rotation_base = root / "rotation-base.mp4"
+
+    _ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "anoisesrc=color=pink:seed=20261219:duration=12:sample_rate=48000:amplitude=0.1",
+        "-f",
+        "lavfi",
+        "-i",
+        r"aevalsrc=exprs=if(between(t\,5\,5.02)\,0.8*sin(2*PI*1000*t)\,0):s=48000:d=12",
+        "-filter_complex",
+        "[0:a][1:a]amix=inputs=2:normalize=0[a]",
+        "-map",
+        "[a]",
+        "-c:a",
+        "pcm_s16le",
+        str(recorder),
+    )
+    _ffmpeg("-f", "lavfi", "-i", "color=c=red:s=64x64:d=0.04", "-frames:v", "1", str(cover))
+
+    compatible_h264 = video_dir / "copy.mp4"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-i",
+        str(cover),
+        "-filter_complex",
+        _flash_filter("range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709"),
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-map",
+        "2:v:0",
+        "-c:v:0",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-bf",
+        "2",
+        "-c:v:1",
+        "png",
+        "-disposition:v:1",
+        "attached_pic",
+        "-c:a",
+        "aac",
+        "-timecode",
+        "01:00:00:00",
+        "-write_tmcd",
+        "on",
+        str(compatible_h264),
+    )
+
+    compatible_hevc = video_dir / "hevc.mov"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-filter_complex",
+        "[1:v]format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]",
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx265",
+        "-preset",
+        "ultrafast",
+        "-x265-params",
+        "log-level=error",
+        "-tag:v",
+        "hvc1",
+        "-c:a",
+        "aac",
+        str(compatible_hevc),
+    )
+
+    delayed_video = video_dir / "delayed.mp4"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-filter_complex",
+        _flash_filter(
+            "range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            video_delay_seconds=STREAM_COPY_VIDEO_DELAY_SECONDS,
+        ),
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-bf",
+        "2",
+        "-c:a",
+        "aac",
+        str(delayed_video),
+    )
+
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-map",
+        "1:v:0",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        str(rotation_base),
+    )
+    rotated = video_dir / "rotated.mp4"
+    _ffmpeg("-display_rotation", "90", "-i", str(rotation_base), "-map", "0", "-c", "copy", str(rotated))
+    flipped = video_dir / "flipped.mp4"
+    _ffmpeg("-display_vflip", "-i", str(rotation_base), "-map", "0", "-c", "copy", str(flipped))
+
+    hlg = video_dir / "hlg.mov"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-filter_complex",
+        "[1:v]format=yuv420p,setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc[v]",
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        str(hlg),
+    )
+
+    bt601 = video_dir / "bt601.mov"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-filter_complex",
+        "[1:v]format=yuv420p,setparams=range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m[v]",
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        str(bt601),
+    )
+    return StreamCopySyntheticProject(
+        video_dir,
+        audio_dir,
+        compatible_h264,
+        compatible_hevc,
+        delayed_video,
+        rotated,
+        flipped,
+        hlg,
+        bt601,
+    )

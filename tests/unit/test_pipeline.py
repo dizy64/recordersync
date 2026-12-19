@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, call
 
@@ -30,14 +32,27 @@ from recordersync.models import (
     MatchStatus,
     RecordingSession,
 )
-from recordersync.pipeline import AnalysisBundle, RecorderSyncPipeline, is_renderable_match
+from recordersync.pipeline import (
+    AnalysisBundle,
+    RecorderSyncPipeline,
+    is_renderable_match,
+    plan_video_processing,
+)
 from recordersync.render import (
     DEFAULT_MIX_POLICY,
     AudioLevelRenderError,
     FFmpegRenderer,
     MixPolicy,
     RenderedOutput,
+    RenderError,
     RenderMode,
+)
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
+    copy_unavailable_message,
 )
 
 
@@ -837,3 +852,254 @@ def test_파이프라인은_영상_메타데이터_누락을_한국어_오류로
     renderer.render.assert_not_called()
     assert report.matches[0].status is MatchStatus.ERROR
     assert report.to_dict()["matches"][0]["reason"] == "매칭 결과에 렌더 메타데이터가 없습니다."
+
+
+def _copy_bundle(**video_overrides: object) -> tuple[AnalysisBundle, VideoInfo]:
+    video = VideoInfo(
+        Path("clip.mov"),
+        5,
+        3840,
+        2160,
+        True,
+        color_transfer="bt709",
+        audio_channels=2,
+        container_format="mov,mp4,m4a,3gp,3g2,mj2",
+        video_codec="hevc",
+        video_codec_tag="hvc1",
+        color_primaries="bt709",
+        color_space="bt709",
+    )
+    video = replace(video, **video_overrides)  # type: ignore[arg-type]
+    session = RecordingSession(
+        "session-001",
+        (AudioChunk(Path("REC.wav"), 30, 48_000, 2, "pcm_s24le", None),),
+    )
+    bundle = AnalysisBundle(
+        sessions=(session,),
+        videos=(video,),
+        matches=(
+            AudioMatch(video.path, 5, MatchStatus.MATCHED, session_id=session.id, external_start_seconds=3),
+            AudioMatch(Path("other.mov"), 5, MatchStatus.UNMATCHED),
+        ),
+    )
+    return bundle, video
+
+
+def test_파이프라인_처리는_기본_자동_판정으로_원본_영상을_복사하고_리포트에_남긴다(tmp_path: Path) -> None:
+    bundle, _ = _copy_bundle()
+    renderer = MagicMock(spec=FFmpegRenderer)
+    renderer.render.return_value = tmp_path / "clip.mp4"
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path)
+
+    plan = renderer.render.call_args.args[0]
+    expected = VideoProcessingDecision(VideoMode.AUTO, VideoMethod.COPY, VideoDecisionReason.COMPATIBLE_STREAM)
+    assert plan.video_processing == expected
+    assert report.video_processing == (expected, None)
+
+
+def test_파이프라인_처리는_인코딩_요청을_렌더_계획에_전달한다(tmp_path: Path) -> None:
+    bundle, _ = _copy_bundle()
+    renderer = MagicMock(spec=FFmpegRenderer)
+    renderer.render.return_value = tmp_path / "clip.mp4"
+
+    RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, video_mode=VideoMode.ENCODE)
+
+    plan = renderer.render.call_args.args[0]
+    assert plan.video_processing.method is VideoMethod.ENCODE
+    assert plan.video_processing.reason is VideoDecisionReason.ENCODE_REQUESTED
+
+
+def test_파이프라인_복사_요청은_복사할_수_없는_영상을_렌더하지_않고_영상별_오류로_남긴다(tmp_path: Path) -> None:
+    bundle, _ = _copy_bundle(has_display_transform=True)
+    renderer = MagicMock(spec=FFmpegRenderer)
+    mix_analyzer = MagicMock(spec=FFmpegMixAnalyzer)
+
+    report = RecorderSyncPipeline(renderer=renderer, mix_analyzer=mix_analyzer).process(
+        bundle,
+        tmp_path,
+        mode=RenderMode.MIX,
+        mix_profile=MixProfile.AUTO,
+        video_mode=VideoMode.COPY,
+    )
+
+    renderer.render_with_report.assert_not_called()
+    renderer.render.assert_not_called()
+    mix_analyzer.recommend.assert_not_called()
+    failed = report.matches[0]
+    assert failed.status is MatchStatus.ERROR
+    assert failed.output_path is None
+    assert failed.reason == copy_unavailable_message(VideoDecisionReason.ROTATION_REQUIRED)
+    assert report.video_processing[0] == VideoProcessingDecision(
+        VideoMode.COPY,
+        None,
+        VideoDecisionReason.ROTATION_REQUIRED,
+    )
+
+
+def test_파이프라인_영상_복사_실행_실패는_판정과_함께_영상별_오류로_남긴다(tmp_path: Path) -> None:
+    bundle, _ = _copy_bundle()
+    renderer = MagicMock(spec=FFmpegRenderer)
+    renderer.render.side_effect = RenderError("FFmpeg video stream copy failed: broken")
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path)
+
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].reason == "FFmpeg video stream copy failed: broken"
+    assert report.video_processing[0] is not None
+    assert report.video_processing[0].method is VideoMethod.COPY
+
+
+def test_영상_처리_계획은_dry_run과_실제_처리가_공유하는_판정을_반환한다() -> None:
+    bundle, video = _copy_bundle(color_transfer="smpte2084")
+    match = bundle.matches[0]
+
+    auto_match, auto_decision = plan_video_processing(match, video, VideoMode.AUTO)
+    copy_match, copy_decision = plan_video_processing(match, video, VideoMode.COPY)
+
+    assert auto_match == match
+    assert auto_decision.method is VideoMethod.ENCODE
+    assert copy_decision.method is None
+    assert copy_match.status is MatchStatus.ERROR
+    assert copy_match.reason == copy_unavailable_message(VideoDecisionReason.HDR_CONVERSION_REQUIRED)
+
+
+def test_파이프라인_처리는_배치의_다른_원본과_같은_파일이_되는_출력을_렌더하지_않는다(tmp_path: Path) -> None:
+    # clip.mov의 출력 clip.mp4가 같은 폴더에 있는 다른 원본 clip.mp4를 가리키는 경우다.
+    mov = tmp_path / "clip.mov"
+    mp4 = tmp_path / "clip.mp4"
+    mov.write_bytes(b"mov")
+    mp4.write_bytes(b"mp4")
+    template, _ = _copy_bundle()
+    videos = (replace(template.videos[0], path=mov), replace(template.videos[0], path=mp4))
+    bundle = AnalysisBundle(
+        sessions=template.sessions,
+        videos=videos,
+        matches=tuple(
+            AudioMatch(video.path, 5, MatchStatus.MATCHED, session_id="session-001", external_start_seconds=3)
+            for video in videos
+        ),
+    )
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert [match.status for match in report.matches] == [MatchStatus.ERROR, MatchStatus.ERROR]
+    assert {match.reason for match in report.matches} == {"Output path must not overwrite the source video"}
+    assert (mov.read_bytes(), mp4.read_bytes()) == (b"mov", b"mp4")
+
+
+def _bundle_for(*video_paths: Path, extra_matches: tuple[AudioMatch, ...] = ()) -> AnalysisBundle:
+    template, _ = _copy_bundle()
+    videos = tuple(replace(template.videos[0], path=path) for path in video_paths)
+    matched = tuple(
+        AudioMatch(video.path, 5, MatchStatus.MATCHED, session_id="session-001", external_start_seconds=3)
+        for video in videos
+    )
+    return AnalysisBundle(sessions=template.sessions, videos=videos, matches=(*matched, *extra_matches))
+
+
+def test_파이프라인_처리는_분석_뒤_원본_폴더에_추가된_영상을_덮어쓰지_않는다(tmp_path: Path) -> None:
+    # 분석 리포트를 재사용하는 동안 원본 폴더에 새 원본 clip.mp4가 들어온 경우다.
+    mov = tmp_path / "clip.mov"
+    mov.write_bytes(b"mov")
+    bundle = _bundle_for(mov)
+    added = tmp_path / "clip.mp4"
+    added.write_bytes(b"added")
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].reason == "Output path must not overwrite the source video"
+    assert added.read_bytes() == b"added"
+
+
+def test_파이프라인_처리는_다른_폴더에서_원본과_같은_파일인_출력을_렌더하지_않는다(tmp_path: Path) -> None:
+    # 출력 폴더의 clip.mp4가 원본 폴더의 다른 원본 other.mp4와 같은 파일(하드 링크)인 경우다.
+    video_dir = tmp_path / "video"
+    output_dir = tmp_path / "output"
+    video_dir.mkdir()
+    output_dir.mkdir()
+    mov = video_dir / "clip.mov"
+    other = video_dir / "other.mp4"
+    mov.write_bytes(b"mov")
+    other.write_bytes(b"other")
+    os.link(other, output_dir / "clip.mp4")
+    bundle = _bundle_for(mov, extra_matches=(AudioMatch(other, 5, MatchStatus.UNMATCHED),))
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert other.read_bytes() == b"other"
+
+
+def test_파이프라인_처리는_probe에_실패한_원본도_보호_대상에_넣는다(tmp_path: Path) -> None:
+    # 원본 폴더 규칙과 분리하려고 다른 폴더의 출력이 probe 실패 원본과 같은 파일(하드 링크)인 경우를 쓴다.
+    video_dir = tmp_path / "video"
+    output_dir = tmp_path / "output"
+    video_dir.mkdir()
+    output_dir.mkdir()
+    mov = video_dir / "clip.mov"
+    unprobed = video_dir / "broken.mp4"
+    mov.write_bytes(b"mov")
+    unprobed.write_bytes(b"unprobed")
+    os.link(unprobed, output_dir / "clip.mp4")
+    probe_failure = AudioMatch(unprobed, 0, MatchStatus.ERROR, reason="ffprobe failed")
+    bundle = _bundle_for(mov, extra_matches=(probe_failure,))
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert unprobed.read_bytes() == b"unprobed"
+
+
+def test_파이프라인_처리는_잘못된_출력_접두사를_영상별_오류로_남긴다(tmp_path: Path) -> None:
+    bundle = _bundle_for(tmp_path / "clip.mov")
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path / "output", output_prefix="a/b")
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].output_path is None
+
+
+def test_파이프라인_자동_mix_분석_계획은_사용자가_지정한_영상_처리_방식을_따른다(tmp_path: Path) -> None:
+    # 복사할 수 있는 영상이어도 사용자가 encode를 지정하면 분석 계획도 렌더와 같은 판정을 가져야 한다.
+    bundle, _ = _copy_bundle()
+    source_levels = AudioLevelMetrics(2, 48_000, -12, 7, -1.1, -1, 5, "float_analysis")
+    source = MixSourceMetrics(source_levels, 0.2, 1_300, 0.8, -18)
+    recommendation = MixRecommendation(
+        camera=source,
+        external=source,
+        policy=MixPolicy(
+            camera_audio_volume=1.0,
+            external_audio_volume=10 ** (-12 / 20),
+            external_highpass_hz=80,
+            audio_level_policy=AudioLevelPolicy(-16, -1, OutputChannelLayout.STEREO, 0.5),
+        ),
+        external_gain_db=-12,
+        reasons=("측정 기반 보수 감쇠",),
+    )
+    mix_analyzer = MagicMock(spec=FFmpegMixAnalyzer)
+    mix_analyzer.recommend.return_value = recommendation
+
+    RecorderSyncPipeline(renderer=MagicMock(spec=FFmpegRenderer), mix_analyzer=mix_analyzer).process(
+        bundle,
+        tmp_path,
+        mode=RenderMode.MIX,
+        mix_profile=MixProfile.AUTO,
+        recommend_mix_only=True,
+        video_mode=VideoMode.ENCODE,
+    )
+
+    analysis_plan = mix_analyzer.recommend.call_args.args[0]
+    assert analysis_plan.video_processing.requested_mode is VideoMode.ENCODE
+    assert analysis_plan.video_processing.method is VideoMethod.ENCODE

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import MagicMock, patch
@@ -29,6 +31,12 @@ from recordersync.render import (
     build_concat_manifest,
     build_render_plan,
     resolve_output_path,
+)
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
 )
 
 
@@ -942,6 +950,98 @@ def test_렌더러는_원본_영상을_절대_덮어쓰지_않는다() -> None:
     run.assert_not_called()
 
 
+def test_렌더러는_다른_경로로_보이는_같은_원본_파일도_덮어쓰지_않는다(tmp_path: Path) -> None:
+    # 대소문자를 구분하지 않는 파일 시스템의 CLIP.MP4와 CLIP.mp4처럼 경로 문자열은 달라도
+    # 같은 파일인 경우를 하드 링크로 재현한다.
+    source = tmp_path / "clip.mov"
+    source.write_bytes(b"source")
+    output = tmp_path / "replace" / "clip.mp4"
+    output.parent.mkdir()
+    os.link(source, output)
+    plan = RenderPlan(replace(_video(), path=source), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert source.read_bytes() == b"source"
+
+
+def test_렌더러는_대소문자만_다른_원본_경로를_덮어쓰지_않는다(tmp_path: Path) -> None:
+    source = tmp_path / "CLIP.MP4"
+    source.write_bytes(b"source")
+    output = tmp_path / "CLIP.mp4"
+    if not output.exists():
+        pytest.skip("대소문자를 구분하는 파일 시스템에서는 서로 다른 파일이다")
+    plan = RenderPlan(replace(_video(), path=source), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert source.read_bytes() == b"source"
+
+
+def test_렌더러는_원본_폴더에_이미_있는_다른_영상을_덮어쓰지_않는다(tmp_path: Path) -> None:
+    source = tmp_path / "clip.mov"
+    other_source = tmp_path / "clip.mp4"
+    source.write_bytes(b"source")
+    other_source.write_bytes(b"other source")
+    plan = RenderPlan(replace(_video(), path=source), _session(), other_source, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert other_source.read_bytes() == b"other source"
+
+
+def test_렌더러는_렌더_중_원본_폴더에_추가된_영상을_교체하지_않는다(tmp_path: Path) -> None:
+    source = tmp_path / "clip.mov"
+    output = tmp_path / "clip.mp4"
+    source.write_bytes(b"source")
+    plan = RenderPlan(replace(_video(), path=source), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        output.write_bytes(b"added during render")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    assert output.read_bytes() == b"added during render"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.mov", "clip.mp4"]
+
+
+def test_렌더러는_출력_폴더_자리에_파일이_있으면_영상별_오류로_거부한다(tmp_path: Path) -> None:
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_bytes(b"file")
+    plan = RenderPlan(_video(), _session(), blocker / "clip.mp4", 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with patch.object(renderer, "_run") as run, pytest.raises(FileExistsError):
+        renderer.render(plan)
+
+    run.assert_not_called()
+
+
 def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용한다() -> None:
     second_session = RecordingSession(
         "session-002",
@@ -1010,3 +1110,161 @@ def test_폴백_렌더_계획은_카메라_오디오와_겹치지_않는_구간�
                 RenderSegment(_session(), 4.0, 8.0, 2.0, 1.0),
             ),
         )
+
+
+def _copyable_video(**overrides: object) -> VideoInfo:
+    video = VideoInfo(
+        path=Path("clip.mov"),
+        duration_seconds=30.0,
+        width=3840,
+        height=2160,
+        has_audio=True,
+        color_transfer="bt709",
+        audio_channels=2,
+        container_format="mov,mp4,m4a,3gp,3g2,mj2",
+        video_codec="hevc",
+        video_codec_tag="hvc1",
+        color_primaries="bt709",
+        color_space="bt709",
+    )
+    return replace(video, **overrides)  # type: ignore[arg-type]
+
+
+def _matched(video: VideoInfo) -> AudioMatch:
+    return AudioMatch(
+        video.path,
+        video.duration_seconds,
+        MatchStatus.MATCHED,
+        session_id=_session().id,
+        external_start_seconds=1,
+    )
+
+
+def _copy_plan(video: VideoInfo | None = None, *, mode: RenderMode = RenderMode.REPLACE) -> RenderPlan:
+    source = video or _copyable_video()
+    return build_render_plan(_matched(source), source, _session(), Path("replace"), mode=mode)
+
+
+def test_렌더_계획은_기본_자동_판정으로_호환되는_원본_영상을_복사한다() -> None:
+    plan = _copy_plan()
+
+    assert plan.video_processing == VideoProcessingDecision(
+        VideoMode.AUTO,
+        VideoMethod.COPY,
+        VideoDecisionReason.COMPATIBLE_STREAM,
+    )
+
+
+def test_렌더_계획은_자동_판정에서_회전이_필요한_영상을_인코딩한다() -> None:
+    plan = _copy_plan(_copyable_video(has_display_transform=True))
+
+    assert plan.video_processing.method is VideoMethod.ENCODE
+    assert plan.video_processing.reason is VideoDecisionReason.ROTATION_REQUIRED
+
+
+def test_렌더_계획은_인코딩_요청을_따른다() -> None:
+    video = _copyable_video()
+
+    plan = build_render_plan(_matched(video), video, _session(), Path("replace"), video_mode=VideoMode.ENCODE)
+
+    assert plan.video_processing.method is VideoMethod.ENCODE
+    assert plan.video_processing.reason is VideoDecisionReason.ENCODE_REQUESTED
+
+
+def test_렌더_계획은_복사할_수_없는_영상의_복사_요청을_거부한다() -> None:
+    video = _copyable_video(color_transfer="arib-std-b67")
+
+    with pytest.raises(ValueError, match=r"Video stream copy is not possible: .*HDR"):
+        build_render_plan(_matched(video), video, _session(), Path("replace"), video_mode=VideoMode.COPY)
+
+
+def test_렌더_계획은_복사할_수_없는_영상에_복사_판정을_직접_넣으면_거부한다() -> None:
+    with pytest.raises(ValueError, match="cannot be copied"):
+        RenderPlan(
+            video=_copyable_video(has_display_transform=True),
+            session=_session(),
+            output_path=Path("out.mp4"),
+            external_start_seconds=0,
+            tempo_ratio=1,
+            video_processing=VideoProcessingDecision(
+                VideoMode.COPY,
+                VideoMethod.COPY,
+                VideoDecisionReason.COMPATIBLE_STREAM,
+            ),
+        )
+
+
+def test_렌더_계획은_처리_방식이_없는_판정을_거부한다() -> None:
+    with pytest.raises(ValueError, match="video processing method"):
+        RenderPlan(
+            video=_copyable_video(),
+            session=_session(),
+            output_path=Path("out.mp4"),
+            external_start_seconds=0,
+            tempo_ratio=1,
+            video_processing=VideoProcessingDecision(
+                VideoMode.COPY,
+                None,
+                VideoDecisionReason.ROTATION_REQUIRED,
+            ),
+        )
+
+
+def test_직접_만든_렌더_계획은_기존처럼_영상을_인코딩한다() -> None:
+    plan = RenderPlan(_copyable_video(), _session(), Path("out.mp4"), 0, 1)
+
+    assert plan.video_processing.method is VideoMethod.ENCODE
+    assert "-c:v hevc_videotoolbox" in " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+
+@pytest.mark.parametrize(("codec", "tag"), [("hevc", "hvc1"), ("h264", "avc1")])
+def test_복사_명령은_첫_영상_스트림만_원본_태그로_복사하고_인코딩_옵션을_넣지_않는다(codec: str, tag: str) -> None:
+    plan = _copy_plan(_copyable_video(video_codec=codec, video_codec_tag=tag))
+
+    command = FFmpegCommandBuilder().build(plan, Path("concat.txt"))
+    joined = " ".join(command)
+
+    assert f"-map 0:v:0 -map [external] -c:v copy -tag:v {tag}" in joined
+    assert "[vout]" not in joined
+    assert "format=p010le" not in joined
+    for encoding_option in ("-b:v", "-pix_fmt", "-fps_mode:v", "-color_primaries", "-color_trc", "-colorspace"):
+        assert encoding_option not in command
+    assert "-color_range" not in command
+    assert "-c:a aac -b:a 256k -ar 48000" in joined
+    assert "-movflags +faststart" in joined
+
+
+def test_복사_명령은_mix에서도_카메라_오디오를_합산하고_영상만_복사한다() -> None:
+    plan = replace(_copy_plan(mode=RenderMode.MIX), output_audio_gain_db=-1.5)
+
+    joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+    assert "[0:a:0]volume=1,aresample=48000" in joined
+    assert "[mixed]volume=-1.5dB[aout]" in joined
+    assert "-map 0:v:0 -map [aout]" in joined
+    assert "-c:v copy" in joined
+
+
+def test_복사_명령은_소프트웨어_인코더_대체를_만들지_않는다() -> None:
+    with pytest.raises(ValueError, match="software fallback"):
+        FFmpegCommandBuilder().build(_copy_plan(), Path("concat.txt"), software_fallback=True)
+
+
+def test_렌더러는_영상_복사가_실패하면_재인코딩하지_않고_임시_출력을_남기지_않는다(tmp_path: Path) -> None:
+    video = _copyable_video()
+    plan = build_render_plan(_matched(video), video, _session(), tmp_path / "replace")
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"partial")
+        return CompletedProcess(command, 1, "", "muxing failed")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run) as mocked_run,
+        pytest.raises(RenderError, match="FFmpeg video stream copy failed: muxing failed"),
+    ):
+        renderer.render(plan)
+
+    assert mocked_run.call_count == 1
+    assert not plan.output_path.exists()
+    assert list((tmp_path / "replace").iterdir()) == []

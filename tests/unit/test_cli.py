@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,10 +13,17 @@ import pytest
 
 from recordersync.audio_levels import OutputChannelLayout
 from recordersync.cli import build_parser, main
+from recordersync.media import VideoInfo
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, AudioMatchSegment, MatchStatus
 from recordersync.pipeline import AnalysisBundle
 from recordersync.report import MatchReport
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
+)
 
 
 def test_모든_공개_CLI_인자는_도움말을_제공한다() -> None:
@@ -925,7 +933,7 @@ def test_메인_모의_실행은_출력_이름의_접두사와_접미사를_적�
 ) -> None:
     bundle = AnalysisBundle(
         sessions=(),
-        videos=(),
+        videos=(_copyable_video(Path("clip.mov")),),
         matches=(AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED),),
     )
     pipeline = MagicMock()
@@ -959,7 +967,11 @@ def test_메인_폴백_모의_실행은_부분_매칭을_성공으로_처리한�
         segments=(AudioMatchSegment("session-001", 2, 4, 5, confidence=0.9),),
     )
     pipeline = MagicMock()
-    pipeline.analyze.return_value = AnalysisBundle((), (), (match,))
+    pipeline.analyze.return_value = AnalysisBundle(
+        (),
+        (_copyable_video(Path("clip.mov"), duration_seconds=10),),
+        (match,),
+    )
 
     with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
         exit_code = main(["process", "/video", "--mode", "fallback", "--dry-run"])
@@ -1012,3 +1024,199 @@ def test_메인은_치명적인_검증_오류를_보고한다(capsys: pytest.Cap
 
     assert exit_code == 1
     assert "bad input" in capsys.readouterr().err
+
+
+def _copyable_video(path: Path, **overrides: object) -> VideoInfo:
+    video = VideoInfo(
+        path,
+        5,
+        3840,
+        2160,
+        True,
+        color_transfer="bt709",
+        audio_channels=2,
+        container_format="mov,mp4,m4a,3gp,3g2,mj2",
+        video_codec="hevc",
+        video_codec_tag="hvc1",
+        color_primaries="bt709",
+        color_space="bt709",
+    )
+    return replace(video, **overrides)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [([], VideoMode.AUTO), (["--video-mode", "copy"], VideoMode.COPY), (["--video-mode", "encode"], VideoMode.ENCODE)],
+)
+def test_메인_처리는_영상_처리_방식을_기본_auto로_파이프라인에_전달한다(
+    tmp_path: Path,
+    arguments: list[str],
+    expected: VideoMode,
+) -> None:
+    bundle = AnalysisBundle(sessions=(), videos=(), matches=(AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+    pipeline.process.return_value = MatchReport(sessions=(), matches=bundle.matches)
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), *arguments])
+
+    assert exit_code == 0
+    assert pipeline.process.call_args.kwargs["video_mode"] is expected
+
+
+def test_분석_CLI는_영상_처리_방식_옵션을_받지_않는다(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["analyze", "/video", "--video-mode", "copy"])
+
+    assert exit_info.value.code == 2
+    assert "--video-mode" in capsys.readouterr().err
+
+
+def test_메인_처리는_영상별_처리_방식을_stderr에_요약한다(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    match = AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED, output_path=tmp_path / "clip.mp4")
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle(sessions=(), videos=(), matches=(match,))
+    pipeline.process.return_value = MatchReport(
+        sessions=(),
+        matches=(match,),
+        video_processing=(
+            VideoProcessingDecision(VideoMode.AUTO, VideoMethod.COPY, VideoDecisionReason.COMPATIBLE_STREAM),
+        ),
+    )
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        main(["process", str(tmp_path)])
+
+    captured = capsys.readouterr()
+    assert "[영상 처리] clip.mov | 방식: 원본 복사 | 사유: 원본 영상 스트림을 재인코딩 없이 복사합니다." in captured.err
+    payload = json.loads(captured.out)
+    assert payload["matches"][0]["video_processing"]["method"] == "copy"
+
+
+def test_메인_모의_실행은_실제_처리와_같은_영상_처리_판정을_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir = Path("/video")
+    copyable = _copyable_video(video_dir / "copy.mov")
+    rotated = _copyable_video(video_dir / "rotated.mov", has_display_transform=True)
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=(copyable, rotated),
+        matches=(
+            AudioMatch(copyable.path, 5, MatchStatus.MATCHED),
+            AudioMatch(rotated.path, 5, MatchStatus.MATCHED),
+        ),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(video_dir), "--dry-run", "--video-mode", "copy"])
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    copied, rejected = payload["matches"]
+    assert exit_code == 2
+    pipeline.process.assert_not_called()
+    assert copied["output"] == "/video/replace/copy.mp4"
+    assert copied["video_processing"]["method"] == "copy"
+    assert rejected["status"] == "error"
+    assert rejected["output"] is None
+    assert rejected["video_processing"] == {
+        "requested_mode": "copy",
+        "method": None,
+        "reason_code": "rotation_required",
+        "reason": "원본 영상에 화면 회전 또는 반전 적용이 필요합니다.",
+    }
+    assert "[영상 처리] rotated.mov | 방식: 복사 불가" in captured.err
+
+
+def test_메인_모의_실행은_자동_판정에서_복사할_수_없는_영상을_재인코딩으로_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rotated = _copyable_video(Path("/video/rotated.mov"), has_display_transform=True)
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=(rotated,),
+        matches=(AudioMatch(rotated.path, 5, MatchStatus.MATCHED),),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", "/video", "--dry-run"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["matches"][0]["output"] == "/video/replace/rotated.mp4"
+    assert payload["matches"][0]["video_processing"]["method"] == "encode"
+    assert payload["matches"][0]["video_processing"]["reason_code"] == "rotation_required"
+
+
+def test_메인_모의_실행은_배치의_원본과_같은_파일이_되는_출력을_오류로_보고한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mov = tmp_path / "clip.mov"
+    mp4 = tmp_path / "clip.mp4"
+    mov.write_bytes(b"mov")
+    mp4.write_bytes(b"mp4")
+    videos = (_copyable_video(mov), _copyable_video(mp4))
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=videos,
+        matches=tuple(AudioMatch(video.path, 5, MatchStatus.MATCHED) for video in videos),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), "--dry-run", "--output-dir", str(tmp_path), "--overwrite"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert [match["status"] for match in payload["matches"]] == ["error", "error"]
+    assert [match["output"] for match in payload["matches"]] == [None, None]
+    assert {match["reason"] for match in payload["matches"]} == {"출력 경로는 원본 영상을 덮어쓸 수 없습니다."}
+
+
+def test_메인_모의_실행은_분석_뒤_원본_폴더에_추가된_영상을_덮어쓸_출력을_오류로_보고한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mov = tmp_path / "clip.mov"
+    mov.write_bytes(b"mov")
+    (tmp_path / "clip.mp4").write_bytes(b"added")
+    video = _copyable_video(mov)
+    bundle = AnalysisBundle(sessions=(), videos=(video,), matches=(AudioMatch(mov, 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), "--dry-run", "--output-dir", str(tmp_path), "--overwrite"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["matches"][0]["status"] == "error"
+    assert payload["matches"][0]["reason"] == "출력 경로는 원본 영상을 덮어쓸 수 없습니다."
+
+
+def test_메인_모의_실행은_영상_메타데이터가_없는_매칭을_처리와_같은_오류로_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bundle = AnalysisBundle(sessions=(), videos=(), matches=(AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", "/video", "--dry-run"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["matches"][0]["status"] == "error"
+    assert payload["matches"][0]["output"] is None
+    assert payload["matches"][0]["reason"] == "매칭 결과에 렌더 메타데이터가 없습니다."

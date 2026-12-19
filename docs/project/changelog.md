@@ -15,6 +15,13 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 - `--mix-profile auto`의 원본별 float LUFS/true peak와 스펙트럼·stereo 분석, 추천 전용 dry-run, 같은 `MixPolicy` 렌더 적용
 - JSON v3 영상별 optional `mix_recommendation`과 stderr `[믹스 추천]` 요약
 - 장시간 auto 입력의 전체 LUFS·peak 측정은 유지하면서 스펙트럼 PCM을 시간축의 12개 10초 대표 구간으로 제한
+- `process --video-mode auto|copy|encode`. 기본 `auto`는 MOV/MP4의 `hvc1` HEVC·`avc1` H.264 중 회전·HDR 변환·비 BT.709 색 기준이 필요 없는 영상 스트림을 재인코딩 없이 복사
+- JSON v4 영상별 optional `video_processing`(요청 모드, 실제 방식, `reason_code`, 번역된 사유)과 stderr `[영상 처리]` 요약
+- 공개 API `VideoMode`와 `build_render_plan(video_mode=...)`
+
+### 수정
+
+- `--output-dir`을 원본 폴더로, `--overwrite`를 함께 지정했을 때 원본을 덮어쓰던 문제 수정. 원본 폴더에 이미 있는 영상은 교체하지 않는다. 대소문자를 구분하지 않는 파일 시스템의 `CLIP.MP4`와 `CLIP.mp4`, 같은 폴더의 `clip.mov` 출력이 다른 원본 `clip.mp4`를 가리키는 경우, 분석 리포트를 재사용하는 동안이나 렌더 중에 추가된 원본을 모두 거부하고 dry-run에도 같은 판정을 표시한다. 이전 실행이 원본 폴더에 남긴 출력도 교체하지 않는다. 다른 폴더의 하드 링크는 원본 데이터가 바뀌지 않지만 같은 파일이므로 보수적으로 거부한다.
 
 ### 호환성
 
@@ -23,6 +30,12 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 - limiter/compressor를 자동 적용하지 않고, gain 충돌 또는 최종 검증 실패 파일은 최종 경로에 게시하지 않는다.
 - auto mix는 명시적 opt-in이며 수동 component/음량 정책과 함께 사용할 수 없다. 외부 음원을 boost하거나 장비명으로 분기하지 않는다.
 - `mix_recommendation`은 알 수 없는 필드를 거부하는 v2 스키마와 호환되지 않으므로 REPORT_VERSION 3과 별도 스키마로 분리한다. v2 스키마 파일은 기존 계약 그대로 보존한다.
+- 기본 process 출력이 항상 HEVC 10-bit 50Mbps였던 동작에서 호환 원본 스트림 복사로 바뀐다. 복사 결과는 원본의 코덱·bitrate·color range를 유지하므로 이전처럼 규격을 맞춘 출력이 필요하면 `--video-mode encode`를 명시한다. 공개 API `build_render_plan()`의 기본값도 CLI와 같은 `auto`다.
+- `--video-mode auto`는 회전·반전 display matrix가 있는 영상을 복사하지 않고 화면 변환을 적용해 재인코딩한다.
+- `--video-mode copy`는 복사할 수 없는 영상을 다른 방식으로 바꾸지 않고 `error`로 남긴다. 스트림 복사 실행 실패는 libx265로 재시도하지 않는다.
+- `video_processing`은 알 수 없는 필드를 거부하는 v3 스키마와 호환되지 않으므로 REPORT_VERSION 4와 별도 스키마로 분리하고 v3·v2 스키마를 보존한다.
+- 분석 재사용 입력은 영상 처리 판정에 필요한 스트림 정보를 담는 `analysis_inputs` v3로 바뀐다. 이전 분석 리포트는 재사용을 거부하므로 `analyze --report`를 다시 실행한다.
+- 기본 출력 동작이 바뀌므로 다음 릴리스는 minor 버전으로 올린다.
 
 ## 0.4.2 - 2026-07-26
 

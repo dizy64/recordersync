@@ -76,8 +76,13 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 기존 출력이 `--overwrite` 없이 보존되는가
 - 기본 출력명에 자동 suffix가 없고 명시한 prefix/suffix만 적용되는가
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
+- 출력이 원본과 같은 파일이거나 원본 폴더에 이미 있는 영상이면 `--overwrite`여도 렌더 전에 오류로 남기는가. 배치의 다른 원본과 분석 뒤 추가된 원본은 dry-run과 process 모두, 다른 폴더의 하드 링크와 probe에 실패한 원본의 보호 대상 포함은 process, 대소문자 차이와 렌더 중 추가된 원본은 렌더러에서 확인한다
 - 가로·세로 입력 모두 고정 scale/pad/crop/overlay 없이 원본 표시 해상도를 유지하는가
 - 고정 `-r` 없이 `-fps_mode:v passthrough`로 원본 프레임 타임스탬프를 유지하는가
+- `--video-mode auto`가 MOV/MP4, `hvc1`·`avc1`, display matrix 없음, SDR, BT.709 또는 미지정 색 기준인 영상만 복사하고 차단 사유를 정해진 순서로 고르는가
+- 복사 명령이 `-map 0:v:0 -c:v copy -tag:v <원본 태그>`만 쓰고 영상 필터·bitrate·pix_fmt·색 태그를 넣지 않는가
+- `copy`에서 복사할 수 없는 영상은 렌더와 mix 분석 전에 `error`가 되고, 복사 실행 실패는 libx265로 재시도하지 않는가
+- dry-run과 process가 `plan_video_processing()`으로 같은 영상 처리 판정을 쓰는가
 - HLG/PQ 입력이 설치된 FFmpeg에 없는 `zscale`을 요구하지 않는가
 - 음량 안전 분석이 replace의 실제 렌더 구간 또는 component 처리까지 끝낸 mix 합산 신호를 float 상태에서 측정하는가
 - 목표 LUFS gain이 true-peak 한계를 넘으면 렌더 전에 중단하는가
@@ -171,18 +176,24 @@ CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 �
 - 두 조각이 한 세션이 되는가
 - 시작점이 약 3.00초인가
 - 기본 임계값에서 `matched`인가
-- process 결과가 180×320 세로, 24fps, HEVC 10-bit, AAC 48kHz를 유지하는가
+- `--video-mode encode` process 결과가 180×320 세로, 24fps, HEVC 10-bit, AAC 48kHz를 유지하는가
+- VFR 원본의 프레임 타임스탬프가 재인코딩과 기본 복사 모두에서 유지되는가
+- 기본 `auto`가 호환 H.264·`hvc1` HEVC 원본의 영상 패킷 hash와 pts/dts, 색 범위·색 태그를 그대로 복사하고 cover image를 제외하는가
+- B-frame 지연 편집 목록과 영상 시작 오프셋 편집 목록이 있는 원본을 복사해도 첫 영상·오디오 시작 시각 차이가 원본과 같고, 흰 프레임과 외부 녹음 클릭의 시각 차이가 반 프레임 미만인가
+- 회전·상하 반전 display matrix, HLG, BT.601 원본은 `auto`에서 재인코딩되고, `copy`에서는 출력 없이 `error`가 되는가
+- `encode`가 회전·HLG 원본에 기존 변환을 적용하고, full range 8-bit 원본의 Y 값을 10-bit limited range로 실제 변환하는가
 - 원본/외부 볼륨 override와 HP80 mix가 합산 뒤 static gain·AAC 재검증을 통과하는가
 - auto dry-run이 두 원본을 float로 측정하고 렌더 없이 `mix_recommendation`만 보고하는가
 - auto 일반 실행이 추천 `MixPolicy`를 렌더에 적용하고 최종 AAC 음량 검증까지 통과하는가
 - 두 부분 구간만 레코더음으로 교체되고 사이·앞뒤는 카메라음으로 남는가
 - stereo 카메라음과 mono 레코더음의 채널 레이아웃 차이에도 렌더되는가
 - 구간별 RMS가 설정한 레코더/카메라 볼륨 차이를 반영하는가
-- 부분 리포트가 v2 `segments`와 `coverage_ratio`를 제공하는가
+- 부분 리포트가 `segments`와 `coverage_ratio`를 제공하는가
 - 사람용과 JSON 분석 출력 모두에서 전체 매칭은 `replace`, 기준을 통과한 부분 매칭은 `fallback` 추천을 영상별로 제공하는가
 - 별도 플래그 없이 부분 매칭을 찾고 실행 가능한 배치 `fallback` 명령을 추천하는가
 - 반복되는 끝 구간을 과도한 clock drift로 오인해 외부 음원 속도를 바꾸지 않는가
 - 저장한 분석 리포트를 process에서 재사용할 때 오디오 분석·영상 매칭 없이 렌더하는가
+- 분석 리포트를 재사용할 때 분석 뒤 원본 폴더에 추가된 같은 이름의 영상을 dry-run과 process 모두 덮어쓰지 않고 `error`로 남기는가
 - 선택 파일과 세 단계 진행률, 한국어 JSON 리포트가 분리 출력되는가
 - static gain만 적용한 최종 AAC가 목표 LUFS, 최대 dBTP, stereo, 48kHz 검증을 통과하는가
 - 임시 디렉터리 삭제 후 저장소에 미디어가 남지 않는가

@@ -11,7 +11,7 @@
 - 자동 검증: `bash scripts/check.sh`, `bash scripts/test-e2e.sh` (합성 FFmpeg E2E), GitHub Actions
 - 성능 기준: 12시간·영상 200개, 일반 31.683초/실제 부분 160.178초, p95 0.159초/0.806초, p99 0.162초/0.809초, peak RSS 287.5MB/288.5MB (2026-07-17 Apple Silicon)
 
-현재 구현은 분할 녹음 세션 구성, 영상별 FFT NCC 전체/부분/다중 구간 매칭, 반복 후보 거부, 구간별 clock drift, replace/mix/fallback과 두 오디오 볼륨, 보수적인 기본 mix HP80·합산 음량 검증, 원본 측정 기반 auto mix 추천·적용, opt-in replace static gain 음량/true-peak 안전 검증, VFR 타임스탬프 보존, VideoToolbox/libx265 렌더, 선택 파일/진행률, 기본 부분 분석, 사람용 분석 목록과 보수적인 처리 모드·배치 명령 추천, dry-run/process 공통 렌더 정책, 입력 지문을 검증하는 분석 리포트 재사용, Draft 2020-12 스키마가 있는 opt-in JSON v3 리포트, 영상별 오류를 격리하는 공개 Python API, 태그 기반 GitHub Release 자동화를 포함한다. TubeArchive 저장소는 아직 이 패키지를 호출하지 않는다.
+현재 구현은 분할 녹음 세션 구성, 영상별 FFT NCC 전체/부분/다중 구간 매칭, 반복 후보 거부, 구간별 clock drift, replace/mix/fallback과 두 오디오 볼륨, 보수적인 기본 mix HP80·합산 음량 검증, 원본 측정 기반 auto mix 추천·적용, opt-in replace static gain 음량/true-peak 안전 검증, VFR 타임스탬프 보존, 호환 원본 영상 스트림 복사와 `--video-mode` 선택, VideoToolbox/libx265 렌더, 선택 파일/진행률, 기본 부분 분석, 사람용 분석 목록과 보수적인 처리 모드·배치 명령 추천, dry-run/process 공통 렌더 정책, 입력 지문을 검증하는 분석 리포트 재사용, Draft 2020-12 스키마가 있는 opt-in JSON v4 리포트, 영상별 오류를 격리하는 공개 Python API, 태그 기반 GitHub Release 자동화를 포함한다. TubeArchive 저장소는 아직 이 패키지를 호출하지 않는다.
 
 `MixPolicy`는 검증된 conservative mix와 측정 기반 auto가 같은 렌더 경로를 사용하는 경계다. auto는 float LUFS/true peak와 8kHz 스펙트럼·stereo 지표를 보고 component gain과 HP80/HP100만 추천하며 주관적인 음질 점수를 만들지 않는다. 현재 12 LU 상대 음량, 3 dB peak 여유, 저역 비중 0.08·centroid 150Hz 기준은 제한된 사용자 실파일 청취를 바탕으로 한 초기값이므로 장비명 분기 없이 더 많은 실파일로 calibration해야 한다.
 
@@ -33,7 +33,7 @@
 - `ambiguous`, `unmatched`, `error`에는 결과 영상을 만들지 않는다. `partial`은 명시적 fallback에서만 렌더한다.
 - 사용자가 요청하지 않은 mix, fallback, overwrite를 자동 선택하지 않는다.
 - 기본 출력명은 `<원본 stem>.mp4`이고, 명시된 prefix/suffix만 적용한다.
-- 출력 경로와 원본 경로가 같으면 overwrite가 있어도 거부한다.
+- 출력 경로가 원본과 같은 파일이거나 원본 폴더에 이미 있는 영상이면 overwrite가 있어도 거부한다.
 - 서로 다른 영상이 같은 외부 구간에 매칭되는 것을 허용한다.
 - 2GB 조각을 대용량 중간 오디오로 물리 결합하지 않는다.
 - concat 매니페스트에는 절대 경로를 사용한다.
@@ -72,7 +72,11 @@
 
 ### 렌더와 운영
 
-- 출력 해상도·방향·프레임 타임스탬프/VFR은 원본을 유지하지만 BT.709 HEVC 10-bit/AAC 프로파일과 영상 bitrate는 고정되어 있다.
+- 출력 해상도·방향·프레임 타임스탬프/VFR은 원본을 유지한다. 기본 `auto`는 호환 원본 영상 스트림을 복사하므로 출력의 코덱·bitrate·color range가 카메라마다 다를 수 있고, 재인코딩 경로의 BT.709 HEVC 10-bit 50Mbps 프로파일은 고정되어 있다.
+- 재인코딩 출력의 primaries·transfer 태그는 FFmpeg 8.0.1과 9.1에서 `-color_primaries bt709`, `-color_trc bt709` 옵션과 달리 원본 값을 따르는 것을 확인했다. 태그가 없는 원본은 `unknown`, BT.601 원본은 `smpte170m`으로 남고, matrix와 range는 BT.709 limited로 변환된다. primaries 자체는 변환하지 않는다. 영상 스트림 복사 도입 전부터 있던 인코딩 경로의 동작이며 FFmpeg 8 미만은 확인 대상이 아니다.
+- 카메라 오디오가 영상보다 늦게 시작하는 원본은 출력에서 외부 오디오가 0초에 배치되어 카메라 오디오 시작 오프셋만큼 동기가 앞당겨진다. 복사와 재인코딩 모두 같은 기존 매칭·렌더 경로의 한계이며, 모든 스트림이 같은 시각에 시작하는 원본에는 영향이 없다.
+- 렌더는 `-movflags +faststart`로 출력 전체를 한 번 더 다시 쓰므로 복사 경로에서도 출력 크기만큼 추가 읽기·쓰기가 생긴다. 외장 디스크의 대용량 배치에서 이 비용을 실측하지 않았다.
+- MP4 muxer는 원본 영상 스트림의 timecode 메타데이터로 tmcd 트랙을 다시 만들 수 있다. 복사와 재인코딩 모두 같으며, 이 트랙이 다른 도구의 병합에 영향을 주는지는 검증하지 않았다.
 - 음량 안전 처리는 전체 replace와 전체 mix를 지원한다. fallback 여러 구간의 loudness 계약과 true-peak limiter/compressor는 지원하지 않는다.
 - auto mix의 스펙트럼 지표는 8kHz downsample을 사용하므로 4kHz 이상 고역의 음색이나 codec artifact를 직접 평가하지 않으며, 추천은 주관적인 음질 우열을 보증하지 않는다.
 - auto mix 스펙트럼 분석은 120초를 넘는 입력에서 12개 10초 대표 구간을 사용하므로 짧고 국소적인 저역 과다나 음색 변화를 놓칠 수 있다. 전체 LUFS·LRA·sample peak·true peak는 대표 구간이 아니라 전체 렌더 구간에서 계속 측정한다.
@@ -94,7 +98,7 @@
 
 ### P1: TubeArchive 연동
 
-권장 첫 단계는 RecorderSync CLI/API가 만든 표준 개별 MP4 목록을 TubeArchive의 기존 scan/merge/upload 경로에 입력하는 것이다. 이 방식은 양 프로젝트의 렌더 책임을 중복시키지 않고 이미 표준화된 파일을 concat할 수 있다.
+권장 첫 단계는 RecorderSync CLI/API가 만든 개별 MP4 목록을 TubeArchive의 기존 scan/merge/upload 경로에 입력하는 것이다. 이 방식은 양 프로젝트의 렌더 책임을 중복시키지 않는다. 여러 카메라 출력을 재인코딩 없이 concat하려면 `--video-mode encode`로 규격을 맞춘다. 기본 `auto` 복사 결과는 원본 color range를 유지하므로 TubeArchive의 재인코딩 생략 판정이 color range를 비교해야 한다(dizy64/tubearchive#84).
 
 TubeArchive가 `match_videos()` 결과를 직접 받아 기존 Transcoder에서 렌더하도록 통합한다면 다음을 함께 구현해야 한다.
 

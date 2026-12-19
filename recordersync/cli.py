@@ -14,18 +14,27 @@ from recordersync.audio_levels import AudioLevelPolicy, OutputChannelLayout
 from recordersync.matching import MatchOptions
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, MatchStatus
-from recordersync.pipeline import AnalysisBundle, RecorderSyncPipeline, is_renderable_match
+from recordersync.pipeline import (
+    AnalysisBundle,
+    RecorderSyncPipeline,
+    is_renderable_match,
+    missing_render_metadata,
+    plan_output_path,
+    plan_video_processing,
+)
 from recordersync.recommendation import (
     RecommendationMode,
     recommend_batch_mode,
 )
-from recordersync.render import RenderMode, resolve_output_path, validate_output_affix
+from recordersync.render import RenderMode, validate_output_affix
 from recordersync.report import (
     MatchReport,
     ReportLanguage,
     format_audio_level_summary,
     format_mix_recommendation_summary,
+    format_video_processing_summary,
 )
+from recordersync.video_processing import VideoMode, VideoProcessingDecision
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -43,6 +52,7 @@ _TOP_LEVEL_HELP = """권장 작업 흐름:
   보수적인 혼합:   recordersync process VIDEO_DIR --mode mix
   자동 혼합 확인:  recordersync process VIDEO_DIR --mode mix --mix-profile auto --dry-run
   부분 구간 교체:  recordersync process VIDEO_DIR --mode fallback
+  영상 표준화:     recordersync process VIDEO_DIR --video-mode encode
 
 세부 옵션은 recordersync analyze --help 또는 recordersync process --help로 확인합니다."""
 _ANALYZE_HELP = """사용 예시:
@@ -62,6 +72,13 @@ _PROCESS_HELP = """사용 예시:
   보수적인 혼합:       recordersync process VIDEO_DIR --mode mix
   자동 혼합 사전 확인: recordersync process VIDEO_DIR --mode mix --mix-profile auto --dry-run
   권장 부분 구간 교체: recordersync process VIDEO_DIR --mode fallback --recommended-only
+  영상 재인코딩 고정:  recordersync process VIDEO_DIR --video-mode encode
+
+영상 처리:
+  기본 auto는 MP4에 그대로 담을 수 있는 HEVC(hvc1)·H.264(avc1) 영상을 재인코딩 없이 복사합니다.
+  회전·반전, HDR 변환, BT.709가 아닌 색 기준이 있거나 MOV·MP4가 아닌 영상은
+  HEVC 10비트 50Mbps로 인코딩하고 사유를 표시합니다.
+  --video-mode copy는 복사할 수 없는 영상을 렌더하지 않고 오류로 보고합니다.
 
 안전 규칙:
   원본 영상은 수정하지 않습니다.
@@ -181,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     process = subparsers.add_parser(
         "process",
-        help="매칭 후 개별 표준화 영상을 생성",
+        help="매칭 후 오디오를 교체한 개별 영상을 생성",
         description="분석 결과에 따라 영상별 오디오를 교체하거나 혼합하고 검증된 MP4를 생성합니다.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_PROCESS_HELP,
@@ -193,6 +210,15 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[mode.value for mode in RenderMode],
         default="replace",
         help="오디오 처리 방식: replace=전체 교체, mix=혼합, fallback=일치 구간만 교체(기본: replace)",
+    )
+    processing.add_argument(
+        "--video-mode",
+        choices=[mode.value for mode in VideoMode],
+        default=VideoMode.AUTO.value,
+        help=(
+            "영상 처리 방식: auto=호환되면 원본 복사·아니면 인코딩, copy=원본 복사만 허용, "
+            "encode=HEVC 10비트 50Mbps 재인코딩(기본: auto)"
+        ),
     )
     processing.add_argument(
         "--mix-profile",
@@ -368,28 +394,45 @@ def _dry_run_report(
     recommended_only: bool,
     output_prefix: str,
     output_suffix: str,
+    video_mode: VideoMode,
 ) -> MatchReport:
     from recordersync.pipeline import AnalysisBundle
 
     if not isinstance(bundle, AnalysisBundle):
         raise TypeError("bundle must be AnalysisBundle")
-    matches = tuple(
-        replace(
-            match,
-            output_path=(
-                resolve_output_path(
-                    match.video_path,
+    videos = {video.path: video for video in bundle.videos}
+    sources = bundle.source_index()
+    matches: list[AudioMatch] = []
+    video_processing: list[VideoProcessingDecision | None] = []
+    for match in bundle.matches:
+        if not is_renderable_match(match, mode, recommended_only=recommended_only):
+            matches.append(replace(match, output_path=None))
+            video_processing.append(None)
+            continue
+        video = videos.get(match.video_path)
+        if video is None:
+            matches.append(missing_render_metadata(match))
+            video_processing.append(None)
+            continue
+        planned_match, decision = plan_video_processing(match, video, video_mode)
+        if decision.method is None:
+            matches.append(planned_match)
+        else:
+            matches.append(
+                plan_output_path(
+                    planned_match,
                     output_dir,
-                    prefix=output_prefix,
-                    suffix=output_suffix,
+                    sources,
+                    output_prefix=output_prefix,
+                    output_suffix=output_suffix,
                 )
-                if is_renderable_match(match, mode, recommended_only=recommended_only)
-                else None
-            ),
-        )
-        for match in bundle.matches
+            )
+        video_processing.append(decision)
+    return MatchReport(
+        sessions=bundle.sessions,
+        matches=tuple(matches),
+        video_processing=tuple(video_processing),
     )
-    return MatchReport(sessions=bundle.sessions, matches=matches)
 
 
 def _validate_process_options(
@@ -508,6 +551,20 @@ def _analysis_bundle(
     )
 
 
+def _print_process_summaries(report: MatchReport) -> None:
+    """영상별 처리 방식, 믹스 추천, 음량 검증 결과를 stderr에 한 줄씩 요약한다."""
+
+    for match, decision in zip(report.matches, report.video_processing, strict=False):
+        if decision is not None:
+            print(f"[영상 처리] {format_video_processing_summary(match, decision)}", file=sys.stderr)
+    for match, recommendation in zip(report.matches, report.mix_recommendations, strict=False):
+        if recommendation is not None:
+            print(f"[믹스 추천] {format_mix_recommendation_summary(match, recommendation)}", file=sys.stderr)
+    for match, audio_levels in zip(report.matches, report.audio_levels, strict=False):
+        if audio_levels is not None:
+            print(f"[음량 검증] {format_audio_level_summary(match, audio_levels)}", file=sys.stderr)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     arguments = list(argv) if argv is not None else sys.argv[1:]
@@ -546,6 +603,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 recommended_only=args.recommended_only,
                 output_prefix=args.output_prefix,
                 output_suffix=args.output_suffix,
+                video_mode=VideoMode(args.video_mode),
             )
         else:
             report = pipeline.process(
@@ -562,23 +620,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_prefix=args.output_prefix,
                 output_suffix=args.output_suffix,
                 audio_level_policy=audio_level_policy,
+                video_mode=VideoMode(args.video_mode),
                 progress_callback=_print_progress,
             )
 
-        if args.command == "process" and report.mix_recommendations:
-            for match, recommendation in zip(report.matches, report.mix_recommendations, strict=True):
-                if recommendation is not None:
-                    print(
-                        f"[믹스 추천] {format_mix_recommendation_summary(match, recommendation)}",
-                        file=sys.stderr,
-                    )
-        if args.command == "process" and report.audio_levels:
-            for match, audio_levels in zip(report.matches, report.audio_levels, strict=True):
-                if audio_levels is not None:
-                    print(
-                        f"[음량 검증] {format_audio_level_summary(match, audio_levels)}",
-                        file=sys.stderr,
-                    )
+        if args.command == "process":
+            _print_process_summaries(report)
 
         report_path = args.report
         if report_path is None and args.command == "process" and not args.dry_run:

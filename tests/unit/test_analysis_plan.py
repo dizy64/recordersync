@@ -37,7 +37,21 @@ def _bundle(tmp_path: Path) -> AnalysisBundle:
             ),
         ),
     )
-    video = VideoInfo(video_path, 10, 1080, 1920, True, "bt709", audio_channels=2)
+    video = VideoInfo(
+        video_path,
+        10,
+        1080,
+        1920,
+        True,
+        "bt709",
+        audio_channels=2,
+        container_format="mov,mp4,m4a,3gp,3g2,mj2",
+        video_codec="hevc",
+        video_codec_tag="hvc1",
+        has_display_transform=True,
+        color_primaries="bt709",
+        color_space="bt709",
+    )
     match = AudioMatch(
         video_path,
         10,
@@ -57,9 +71,16 @@ def test_분석_리포트는_입력_메타데이터를_검증해_번들을_복�
     restored = load_analysis_report(report_path, expected_video_dir=tmp_path / "video")
 
     payload = json.loads(report_path.read_text(encoding="utf-8"))
-    assert payload["analysis_inputs"]["version"] == 2
-    assert payload["analysis_inputs"]["videos"][0]["width"] == 1080
-    assert payload["analysis_inputs"]["videos"][0]["audio_channels"] == 2
+    assert payload["analysis_inputs"]["version"] == 3
+    video_payload = payload["analysis_inputs"]["videos"][0]
+    assert video_payload["width"] == 1080
+    assert video_payload["audio_channels"] == 2
+    assert video_payload["container_format"] == "mov,mp4,m4a,3gp,3g2,mj2"
+    assert video_payload["video_codec"] == "hevc"
+    assert video_payload["video_codec_tag"] == "hvc1"
+    assert video_payload["has_display_transform"] is True
+    assert video_payload["color_primaries"] == "bt709"
+    assert video_payload["color_space"] == "bt709"
     assert restored.sessions == bundle.sessions
     assert restored.videos == bundle.videos
     assert restored.matches == bundle.matches
@@ -134,6 +155,29 @@ def test_분석_리포트는_지원하지_않는_계획_버전을_거부한다(t
     report_path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="Unsupported analysis input version: 99"):
+        load_analysis_report(report_path, expected_video_dir=tmp_path / "video")
+
+
+def test_분석_리포트는_영상_복사_판정_정보가_없는_이전_계획을_재분석하도록_안내한다(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    report_path = tmp_path / "analysis.json"
+    write_analysis_report(bundle.report(), bundle, report_path)
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    payload["version"] = 3
+    payload["analysis_inputs"]["version"] = 2
+    for video in payload["analysis_inputs"]["videos"]:
+        for field in (
+            "container_format",
+            "video_codec",
+            "video_codec_tag",
+            "has_display_transform",
+            "color_primaries",
+            "color_space",
+        ):
+            del video[field]
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"Unsupported analysis input version: 2; run analyze again"):
         load_analysis_report(report_path, expected_video_dir=tmp_path / "video")
 
 

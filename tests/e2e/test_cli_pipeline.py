@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from fractions import Fraction
@@ -167,6 +168,8 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
             "stereo",
             "--loudness-tolerance-lu",
             "0.5",
+            "--video-mode",
+            "encode",
         ],
         capture_output=True,
         text=True,
@@ -192,6 +195,7 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
     match = report["matches"][0]
     assert match["external_start_seconds"] == pytest.approx(3.0, abs=0.15)
     assert match["output"] == str(output)
+    assert match["video_processing"]["method"] == "encode"
     assert match["audio_levels"]["policy"] == {
         "target_lufs": -16.0,
         "maximum_true_peak_dbtp": -1.0,
@@ -227,11 +231,82 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
     assert final_source_stat.st_mtime_ns == source_stat.st_mtime_ns
 
 
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "process"])
+def test_처리_CLI는_분석_리포트를_재사용할_때_분석_뒤_추가된_원본을_덮어쓰지_않는다(
+    synthetic_project: SyntheticProject,
+    tmp_path: Path,
+    dry_run: bool,
+) -> None:
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    shutil.copy2(synthetic_project.video_path, video_dir / "clip.mov")
+    analysis_report = tmp_path / "analysis.json"
+    analysis = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "recordersync",
+            "analyze",
+            str(video_dir),
+            "--audio-dir",
+            str(synthetic_project.audio_dir),
+            "--report",
+            str(analysis_report),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert analysis.returncode == 0, analysis.stderr or analysis.stdout
+    # 분석 뒤 clip.mov의 출력 이름과 같은 원본이 원본 폴더에 들어온다.
+    added = video_dir / "clip.mp4"
+    added.write_bytes(b"original added after analysis")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "recordersync",
+            "process",
+            str(video_dir),
+            "--analysis-report",
+            str(analysis_report),
+            "--output-dir",
+            str(video_dir),
+            "--overwrite",
+            *(["--dry-run"] if dry_run else []),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+
+    assert result.returncode == 2, result.stderr or result.stdout
+    match = json.loads(result.stdout)["matches"][0]
+    assert match["status"] == "error"
+    assert match["output"] is None
+    assert match["reason"] == "출력 경로는 원본 영상을 덮어쓸 수 없습니다."
+    assert added.read_bytes() == b"original added after analysis"
+    # process는 기본 리포트를 출력 폴더에 남긴다. 그 외 렌더 결과나 임시 파일은 없어야 한다.
+    remaining = sorted(path.name for path in video_dir.iterdir() if path.name != "recordersync-report.json")
+    assert remaining == ["clip.mov", "clip.mp4"]
+
+
+@pytest.mark.parametrize(
+    ("video_mode", "expected_codec"),
+    [("encode", "hevc"), ("auto", "h264")],
+)
 def test_처리_CLI는_VFR_프레임_타임스탬프를_보존한다(
     vfr_synthetic_project: VfrSyntheticProject,
+    tmp_path: Path,
+    video_mode: str,
+    expected_codec: str,
 ) -> None:
     source_timestamps = probe_video_timestamps(vfr_synthetic_project.video_path)
     source_deltas = tuple(current - previous for previous, current in pairwise(source_timestamps))
+    output_dir = tmp_path / "output"
 
     result = subprocess.run(
         [
@@ -243,7 +318,9 @@ def test_처리_CLI는_VFR_프레임_타임스탬프를_보존한다(
             "--audio-dir",
             str(vfr_synthetic_project.audio_dir),
             "--output-dir",
-            str(vfr_synthetic_project.output_dir),
+            str(output_dir),
+            "--video-mode",
+            video_mode,
         ],
         capture_output=True,
         text=True,
@@ -252,8 +329,9 @@ def test_처리_CLI는_VFR_프레임_타임스탬프를_보존한다(
     )
 
     assert result.returncode == 0, result.stderr or result.stdout
-    output = vfr_synthetic_project.output_dir / "vfr.mp4"
+    output = output_dir / "vfr.mp4"
     assert output.is_file()
+    assert _stream(probe_media(output), "video")["codec_name"] == expected_codec
     output_timestamps = probe_video_timestamps(output)
     assert len(source_timestamps) == 120
     assert len(output_timestamps) == len(source_timestamps)
@@ -533,7 +611,7 @@ def test_폴백_처리는_다중_부분_구간만_레코더_오디오로_교체�
     match = report["matches"][0]
     output = partial_synthetic_project.output_dir / "partial.mp4"
 
-    assert report["version"] == 3
+    assert report["version"] == 4
     assert report["summary"]["partial"] == 1
     assert match["status"] == "partial"
     assert match["recommended_mode"] == "fallback"

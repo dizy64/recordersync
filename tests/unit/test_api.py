@@ -20,6 +20,7 @@ from recordersync.models import (
     RecordingSession,
 )
 from recordersync.render import RenderMode, RenderPlan, RenderSegment, resolve_output_path
+from recordersync.video_processing import VideoMethod
 
 
 def test_세션_탐색은_오디오_디렉터리를_분석하고_그룹화한다(tmp_path: Path) -> None:
@@ -302,3 +303,28 @@ def test_공개_API는_기존_렌더_타입과_함수_경로를_유지한다() -
     assert public_api.RenderPlan is RenderPlan
     assert public_api.RenderSegment is RenderSegment
     assert public_api.resolve_output_path is resolve_output_path
+
+
+def test_공개_API는_CLI와_같은_auto_영상_처리_기본값과_선택지를_제공한다() -> None:
+    video = VideoInfo(
+        Path("clip.mov"),
+        5,
+        3840,
+        2160,
+        True,
+        color_transfer="bt709",
+        audio_channels=2,
+        container_format="mov,mp4,m4a,3gp,3g2,mj2",
+        video_codec="h264",
+        video_codec_tag="avc1",
+    )
+    session = RecordingSession("session-001", (AudioChunk(Path("REC.wav"), 30, 48_000, 2, "pcm_s24le", None),))
+    match = AudioMatch(video.path, 5, MatchStatus.MATCHED, session_id=session.id, external_start_seconds=1)
+
+    default_plan = build_render_plan(match, video, session, Path("replace"))
+    encode_plan = build_render_plan(match, video, session, Path("replace"), video_mode=public_api.VideoMode.ENCODE)
+
+    assert "VideoMode" in public_api.__all__
+    assert default_plan.video_processing.requested_mode is public_api.VideoMode.AUTO
+    assert default_plan.video_processing.method is VideoMethod.COPY
+    assert encode_plan.video_processing.method is VideoMethod.ENCODE
