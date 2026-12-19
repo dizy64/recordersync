@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -31,6 +34,7 @@ from recordersync.report import (
     format_audio_level_summary,
     format_mix_recommendation_summary,
     format_video_processing_summary,
+    write_json_atomic,
 )
 from recordersync.video_processing import (
     VideoDecisionReason,
@@ -39,6 +43,144 @@ from recordersync.video_processing import (
     VideoProcessingDecision,
     copy_unavailable_message,
 )
+
+
+def test_처리_리포트는_하드_링크로_연결된_기존_파일의_내용을_바꾸지_않고_교체한다(tmp_path: Path) -> None:
+    linked = tmp_path / "linked.bin"
+    linked.write_bytes(b"linked data")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(linked)
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert linked.read_bytes() == b"linked data"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["linked.bin", "report.json"]
+
+
+def test_처리_리포트는_파일_이름_한도에_가까운_이름에도_쓴다(tmp_path: Path) -> None:
+    report_path = tmp_path / f"{'r' * 245}.json"
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+    assert [path.name for path in tmp_path.iterdir()] == [report_path.name]
+
+
+def test_처리_리포트는_심볼릭_링크가_가리키는_파일을_바꾸지_않고_링크_자리를_교체한다(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text("previous", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.symlink_to(target)
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert target.read_text(encoding="utf-8") == "previous"
+    assert not report_path.is_symlink()
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 폴더 쓰기 권한 제한을 받지 않는다")
+def test_처리_리포트는_쓸_수_없는_폴더의_기존_파일을_제자리에서_바꾸지_않는다(tmp_path: Path) -> None:
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    report_path = folder / "report.json"
+    report_path.write_text("previous", encoding="utf-8")
+    folder.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            MatchReport(sessions=(), matches=()).write(report_path)
+    finally:
+        folder.chmod(0o755)
+
+    assert report_path.read_text(encoding="utf-8") == "previous"
+    assert [path.name for path in folder.iterdir()] == ["report.json"]
+
+
+def test_처리_리포트는_원자_교체할_수_없는_특수_파일에_직접_쓴다() -> None:
+    MatchReport(sessions=(), matches=()).write(Path(os.devnull))
+
+    assert stat.S_ISCHR(Path(os.devnull).stat().st_mode)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 파일 쓰기 권한 제한을 받지 않는다")
+def test_처리_리포트는_열_수_없는_FIFO를_일반_파일로_교체하지_않는다(tmp_path: Path) -> None:
+    fifo = tmp_path / "report.fifo"
+    os.mkfifo(fifo, 0o444)
+
+    with pytest.raises(PermissionError):
+        MatchReport(sessions=(), matches=()).write(fifo)
+
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+    assert [path.name for path in tmp_path.iterdir()] == ["report.fifo"]
+
+
+def test_처리_리포트는_null_장치가_아닌_문자_장치에_쓰지_않는다() -> None:
+    with pytest.raises(ValueError, match="writable FIFO, socket, terminal, or null device"):
+        MatchReport(sessions=(), matches=()).write(Path("/dev/zero"))
+
+
+def test_리포트_직접_쓰기는_직렬화에_실패하면_아무것도_쓰지_않는다() -> None:
+    master, terminal = os.openpty()
+    try:
+        with pytest.raises(TypeError):
+            write_json_atomic(Path(os.ttyname(terminal)), {"value": object()})
+        os.set_blocking(master, False)
+        with pytest.raises(BlockingIOError):
+            os.read(master, 4096)
+    finally:
+        os.close(terminal)
+        os.close(master)
+
+
+def test_처리_리포트는_FIFO를_교체하지_않고_직접_쓴다(tmp_path: Path) -> None:
+    fifo = tmp_path / "report.fifo"
+    os.mkfifo(fifo)
+    received: list[str] = []
+    reader = threading.Thread(target=lambda: received.append(fifo.read_text(encoding="utf-8")), daemon=True)
+    reader.start()
+
+    MatchReport(sessions=(), matches=()).write(fifo)
+    reader.join(timeout=5)
+
+    assert json.loads(received[0])["summary"]["total"] == 0
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+
+
+def test_처리_리포트는_특수_파일_확인_뒤_일반_파일로_바뀐_경로를_제자리에서_쓰지_않는다(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 확인 시점에는 특수 파일이던 경로가 쓰기 직전에 원본의 링크로 바뀐 경쟁 상황을 재현한다.
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"source audio")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(source)
+    real_stat = Path.stat
+
+    def stat_seen_before_swap(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        result = real_stat(path, follow_symlinks=follow_symlinks)
+        if path == report_path:
+            return os.stat_result((stat.S_IFCHR | 0o666, *tuple(result)[1:]))
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_seen_before_swap)
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert source.read_bytes() == b"source audio"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+
+
+def test_리포트_쓰기는_직렬화에_실패해도_기존_리포트를_보존하고_임시_파일을_지운다(tmp_path: Path) -> None:
+    report_path = tmp_path / "report.json"
+    report_path.write_text("previous", encoding="utf-8")
+
+    with pytest.raises(TypeError):
+        write_json_atomic(report_path, {"value": object()})
+
+    assert report_path.read_text(encoding="utf-8") == "previous"
+    assert [path.name for path in tmp_path.iterdir()] == ["report.json"]
 
 
 def test_매칭_리포트는_세션과_매칭과_요약을_직렬화한다() -> None:
@@ -492,6 +634,30 @@ def test_매칭_리포트는_렌더_계획_검증_사유를_번역한다() -> No
         "세션 인덱스 키는 RecordingSession.id와 일치해야 합니다.",
         "매칭 영상 경로가 제공된 영상과 일치하지 않습니다.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("reason", "translated"),
+    [
+        ("Output path is shared with another video in this batch", "같은 배치의 다른 영상과 출력 경로가 겹칩니다."),
+        ("Output path is an existing directory", "출력 경로에 같은 이름의 폴더가 있습니다."),
+        ("Output directory must be a folder", "출력 폴더 경로에 폴더가 아닌 파일이 있습니다."),
+        (
+            "Output path must not overwrite source recorder audio",
+            "출력 경로는 원본 레코더 오디오를 덮어쓸 수 없습니다.",
+        ),
+        ("Failed to publish output: denied", "출력 파일을 공개하지 못했습니다: denied"),
+    ],
+)
+def test_매칭_리포트는_출력_경로_거부_사유를_번역한다(reason: str, translated: str) -> None:
+    report = MatchReport(
+        sessions=(),
+        matches=(AudioMatch(Path("clip.mov"), 8, MatchStatus.ERROR, reason=reason),),
+        created_at=datetime(2026, 7, 17, tzinfo=UTC),
+    )
+
+    assert report.to_dict()["matches"][0]["reason"] == translated
+    assert report.to_dict(language=ReportLanguage.EN)["matches"][0]["reason"] == reason
 
 
 def test_매칭_리포트는_간결한_한국어_사람용_요약을_렌더링한다() -> None:

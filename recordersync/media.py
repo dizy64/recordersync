@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import stat
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +21,7 @@ from recordersync.sessions import natural_sort_key
 
 SUPPORTED_AUDIO_EXTENSIONS = frozenset({".aac", ".aif", ".aiff", ".flac", ".m4a", ".mp3", ".wav", ".wave"})
 SUPPORTED_VIDEO_EXTENSIONS = frozenset({".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mts", ".webm"})
+SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
 FFPROBE_TIMEOUT_SECONDS = 30.0
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
@@ -77,6 +81,72 @@ def _discover_files(directory: Path, extensions: frozenset[str]) -> list[Path]:
         (path for path in directory.iterdir() if path.is_file() and path.suffix.casefold() in extensions),
         key=lambda path: natural_sort_key(path.name),
     )
+
+
+def file_identity(path: Path) -> tuple[int, int] | None:
+    """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def opened_file_identity(path: Path) -> tuple[int, int] | None:
+    """일반 파일이면 열어 얻은 서술자의 파일 식별자를, 그 밖에는 경로 stat 식별자를 쓴다.
+
+    macOS의 `/dev/fd/N`은 경로 stat이 실제 파일과 다른 장치 번호를 돌려주지만 연 서술자는 실제 파일을
+    가리킨다. FIFO·장치는 열었다 닫으면 기다리던 쓰는 쪽이 파이프 오류로 끝나거나 장치 상태가 바뀔 수
+    있으므로 열지 않는다.
+    사용자가 지정해 서술자 경로일 수 있는 리포트 경로에만 쓰고, 폴더 스캔에는 쓰지 않는다.
+    """
+
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(status.st_mode):
+        return status.st_dev, status.st_ino
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError:
+        return status.st_dev, status.st_ino
+    try:
+        opened = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    return opened.st_dev, opened.st_ino
+
+
+def is_source_media_file(
+    path: Path,
+    source_dirs: Iterable[Path],
+    source_files: Iterable[Path] = (),
+) -> bool:
+    """path가 원본 파일이나 원본 폴더에 있는 지원 미디어와 같은 파일인지 판정한다.
+
+    경로 문자열이 아니라 파일 식별자로 비교해 하드 링크와 심볼릭 링크를 함께 막는다. 이번 실행에서
+    매칭하지 않은 미디어도 원본 폴더에 있으면 보호한다. 분석 리포트는 원본을 링크가 가리키는 실제
+    경로로 기록하므로 그 이름에 미디어 확장자가 없을 수 있다. 그래서 source_files는 확장자와 무관하게
+    비교한다. 아직 없는 경로는 교체할 원본이 없으므로 통과한다.
+    """
+
+    target = opened_file_identity(path)
+    if target is None:
+        return False
+    if any(file_identity(source) == target for source in source_files):
+        return True
+    for directory in dict.fromkeys(source_dirs):
+        try:
+            entries = tuple(directory.iterdir())
+        except OSError:
+            continue
+        if any(
+            entry.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS and file_identity(entry) == target
+            for entry in entries
+        ):
+            return True
+    return False
 
 
 def discover_audio_files(directory: Path) -> list[Path]:

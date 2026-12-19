@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import stat
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -48,6 +51,10 @@ _KOREAN_REASONS = {
     "Session mapping keys must match RecordingSession.id": ("세션 인덱스 키는 RecordingSession.id와 일치해야 합니다."),
     "Match video path does not match supplied video": "매칭 영상 경로가 제공된 영상과 일치하지 않습니다.",
     "Output path must not overwrite the source video": "출력 경로는 원본 영상을 덮어쓸 수 없습니다.",
+    "Output path must not overwrite source recorder audio": "출력 경로는 원본 레코더 오디오를 덮어쓸 수 없습니다.",
+    "Output path is shared with another video in this batch": "같은 배치의 다른 영상과 출력 경로가 겹칩니다.",
+    "Output path is an existing directory": "출력 경로에 같은 이름의 폴더가 있습니다.",
+    "Output directory must be a folder": "출력 폴더 경로에 폴더가 아닌 파일이 있습니다.",
     "FFmpeg reported success but produced no output file": (
         "FFmpeg가 성공을 보고했지만 출력 파일을 만들지 않았습니다."
     ),
@@ -77,6 +84,7 @@ _KOREAN_REASON_PREFIXES = {
     ),
     "Invalid duration: ": "영상 길이가 올바르지 않습니다: ",
     "FFmpeg video stream copy failed: ": "원본 영상 스트림 복사에 실패했습니다: ",
+    "Failed to publish output: ": "출력 파일을 공개하지 못했습니다: ",
 }
 
 _VIDEO_DECISION_REASONS = {
@@ -143,6 +151,114 @@ _RECOMMENDATION_REASONS = {
         RecommendationReason.ERROR: "An analysis error prevents an automatic processing recommendation.",
     },
 }
+
+
+UNSUPPORTED_DIRECT_WRITE_REASON = "Report path must be a writable FIFO, socket, terminal, or null device"
+
+
+def _is_direct_write_descriptor(descriptor: int) -> bool:
+    """FIFO·소켓·터미널·null 장치만 직접 쓴다.
+
+    process substitution이나 `/dev/fd/N`으로 넘긴 서술자는 실행 환경에 따라 파이프·소켓·터미널일 수 있다.
+    stdout을 가리키는 경로도 허용한다. 리포트 뒤에 CLI 출력이 이어 붙으므로 운영 가이드는 이 사용을 권장하지
+    않는다. `/dev/rdiskN`처럼 저장 장치에 직접 접근하는 문자 장치도 있으므로 문자 장치 전체를 허용하지 않는다.
+    """
+
+    status = os.fstat(descriptor)
+    if stat.S_ISFIFO(status.st_mode) or stat.S_ISSOCK(status.st_mode):
+        return True
+    if not stat.S_ISCHR(status.st_mode):
+        return False
+    return os.isatty(descriptor) or status.st_rdev == Path(os.devnull).stat().st_rdev
+
+
+def is_special_file(path: Path) -> bool:
+    """path가 일반 파일·폴더가 아닌 기존 파일(장치·FIFO·소켓)인지 확인한다."""
+
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return False
+    return not stat.S_ISREG(mode) and not stat.S_ISDIR(mode)
+
+
+def can_write_directly(path: Path) -> bool:
+    """분석 전에 path가 직접 쓸 수 있는 FIFO·소켓·터미널·null 장치인지 확인한다."""
+
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return False
+    if stat.S_ISFIFO(mode):
+        # FIFO를 미리 열었다 닫으면 읽는 쪽이 EOF를 받으므로 권한만 확인한다.
+        return os.access(path, os.W_OK)
+    if not stat.S_ISCHR(mode) and not stat.S_ISSOCK(mode):
+        return False
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return _is_direct_write_descriptor(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _open_direct_write_target(path: Path) -> int | None:
+    """특수 파일이면 직접 쓸 서술자를 돌려주고, 일반 파일·폴더·없는 경로이면 None을 돌려준다.
+
+    판정은 경로의 stat이 아니라 실제로 연 대상으로 한다. 확인 뒤 경로가 원본을 가리키도록 바뀌어도 일반
+    파일을 제자리에서 쓰지 않기 위해서다. 생성·자르기 플래그 없이 열므로 일반 파일이면 내용이 바뀌지 않는다.
+    열 수 없는 특수 파일은 일반 파일로 교체하지 않고 오류를 그대로 올린다.
+    """
+
+    if not is_special_file(path):
+        return None
+    descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY)
+    if _is_direct_write_descriptor(descriptor):
+        return descriptor
+    opened_regular_file = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    os.close(descriptor)
+    if opened_regular_file:
+        return None
+    raise ValueError(UNSUPPORTED_DIRECT_WRITE_REASON)
+
+
+def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+    """JSON을 같은 폴더의 임시 파일에 쓴 뒤 원자 교체한다.
+
+    대상 파일을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않고,
+    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. FIFO·소켓·터미널·`/dev/null`만 교체할 수
+    없고 미디어의 하드 링크일 수도 없으므로 직접 쓴다. 일반 파일은 폴더에 쓸 수 없어도 제자리에서 쓰지 않는다.
+    macOS의 `/dev/fd/N`처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
+    """
+
+    # 직렬화가 실패하면 직접 쓰기 대상에도 JSON 일부를 남기지 않도록 먼저 전체를 만든다.
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    descriptor = _open_direct_write_target(path)
+    if descriptor is not None:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        # 리포트 이름을 접두사에 넣으면 이름 길이 한도에 가까운 리포트에서 임시 이름이 한도를 넘는다.
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=".recordersync-report.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(text)
+        temporary_path.replace(path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _translate_reason(reason: str | None, language: ReportLanguage) -> str | None:
@@ -527,5 +643,4 @@ class MatchReport:
         return "\n".join(lines)
 
     def write(self, path: Path, *, language: ReportLanguage = ReportLanguage.KO) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{self.to_json(language=language)}\n", encoding="utf-8")
+        write_json_atomic(path, self.to_dict(language=language))

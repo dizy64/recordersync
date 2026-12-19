@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -11,7 +13,15 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from recordersync.media import FFmpegTools, MediaError, VideoInfo, discover_audio_files, discover_video_files
+from recordersync.media import (
+    FFmpegTools,
+    MediaError,
+    VideoInfo,
+    discover_audio_files,
+    discover_video_files,
+    is_source_media_file,
+    opened_file_identity,
+)
 from recordersync.models import AudioChunk, RecordingSession
 
 
@@ -342,3 +352,52 @@ def test_세션_타임라인_생성은_논리_오프셋_보존을_위해_각_청
         timeline = tools.build_session_timeline(session)
 
     assert timeline.features.shape == (6, 20)
+
+
+def test_원본_판정은_원본을_연_파일_서술자_경로도_같은_파일로_본다(tmp_path: Path) -> None:
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    video = video_dir / "clip.mov"
+    video.write_bytes(b"source video")
+    descriptor = os.open(video, os.O_RDONLY)
+    try:
+        assert is_source_media_file(Path(f"/dev/fd/{descriptor}"), (video_dir,))
+    finally:
+        os.close(descriptor)
+
+
+def test_원본_판정은_경로_stat의_장치_번호가_달라도_연_파일로_같은_파일을_찾는다(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # macOS의 `/dev/fd/N`처럼 경로 stat이 실제 파일과 다른 장치 번호를 돌려주는 경우를 재현한다.
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    video = video_dir / "clip.mov"
+    video.write_bytes(b"source video")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(video)
+    real_stat = Path.stat
+
+    def stat_with_other_device(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        result = real_stat(path, follow_symlinks=follow_symlinks)
+        if path == report_path:
+            fields = list(result)
+            fields[stat.ST_DEV] += 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_with_other_device)
+
+    assert is_source_media_file(report_path, (video_dir,))
+
+
+def test_열린_파일_식별자는_FIFO를_열지_않는다(tmp_path: Path) -> None:
+    # 쓰는 쪽이 기다리는 FIFO를 검증에서 열었다 닫으면 실제 읽기 전에 데이터가 사라진다.
+    fifo = tmp_path / "analysis.fifo"
+    os.mkfifo(fifo)
+
+    with patch("recordersync.media.os.open", side_effect=AssertionError("FIFO를 열었다")):
+        identity = opened_file_identity(fifo)
+
+    assert identity == (fifo.stat().st_dev, fifo.stat().st_ino)

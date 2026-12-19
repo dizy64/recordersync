@@ -10,6 +10,8 @@ JSON 키와 `status` 값은 번역하지 않는다. `reason`, `recommendation_re
 
 `analyze`의 기본 stdout은 사람용 목록이다. 기존 JSON 계약이 필요한 소비자는 `analyze --json`을 사용한다. `--report`가 있으면 화면 형식과 무관하게 JSON 파일을 쓰며, `process`는 stdout에 JSON을 출력하고 별도 경로가 없으면 output dir의 `recordersync-report.json`에도 쓴다.
 
+리포트 경로에는 영상·오디오 확장자를 쓸 수 없고, 원본 폴더의 영상·레코더 오디오와 같은 파일(하드 링크·심볼릭 링크 포함)을 가리킬 수 없다. 분석·처리 리포트 모두 같은 폴더의 임시 파일을 완성한 뒤 원자 교체하므로, 쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채 남지 않는다. 전원 손실까지 대비한 fsync는 하지 않는다. FIFO·소켓·터미널·`/dev/null`만 원자 교체할 수 없으므로 직접 쓴다. 리포트를 만들거나 교체할 폴더에 쓸 수 없거나 경로가 그 밖의 장치이면 분석 전에 종료 코드 1로 거부한다. 분석 리포트는 process의 기본 리포트 경로 `<output dir>/recordersync-report.json`에 저장할 수 없다.
+
 사람용 목록은 안정적인 API 스키마가 아니다. 자동화는 표시 문구를 파싱하지 말고 반드시 `--json` 또는 `--report` 파일과 아래 버전 계약을 사용한다.
 
 개발 환경에서 리포트를 검증하는 예시는 다음과 같다.
@@ -46,7 +48,7 @@ PY
 
 `analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `4`다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 0도가 아니거나 해석할 수 없는 rotate 태그가 있는지를 나타낸다. v4는 카메라 오디오 첫 샘플이 입력 컨테이너 시작보다 늦은 초인 `audio_start_seconds`를 필수로 추가했다. 오디오가 없거나 시작 시각을 알 수 없는 원본은 0이며, 영상의 `duration_seconds`(컨테이너 길이) 이상인 값은 잘못된 메타데이터로 거부한다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
 
-입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 지문은 path·size·mtime만 확인하고 probe 메타데이터와 매칭 결과는 다시 계산하지 않으므로, 분석 리포트는 사용자가 직접 만든 신뢰 입력으로 다룬다. 계획 버전 3 이하로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터나 카메라 오디오 시작 시각이 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 경로로 지정할 수도 없다.
+입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 지문은 path·size·mtime만 확인하고 probe 메타데이터와 매칭 결과는 다시 계산하지 않으므로, 분석 리포트는 사용자가 직접 만든 신뢰 입력으로 다룬다. 계획 버전 3 이하로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터나 카메라 오디오 시작 시각이 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 파일로 지정할 수도 없다. 대소문자만 다른 경로와 하드 링크도 같은 파일로 본다.
 
 `process --analysis-report`는 배포 wheel에 포함된 v5 JSON Schema로 전체 문서와 `analysis_inputs`의 필드 집합·필수값·수치 범위·RFC 3339 `date-time` 형식을 먼저 검증한다. unknown 필드나 유한하지 않은 JSON 수치는 거부하며, 스키마 검증 후 실제 파일의 path·size·mtime 지문을 확인한다.
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
@@ -20,7 +22,7 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
-from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo
+from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo, file_identity
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.video_processing import (
     VideoDecisionReason,
@@ -285,57 +287,104 @@ def validate_output_affix(value: str) -> str:
 
 
 SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
-
-
-def _file_id(path: Path) -> tuple[int, int] | None:
-    """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_dev, stat.st_ino
+SOURCE_AUDIO_OVERWRITE_REASON = "Output path must not overwrite source recorder audio"
+OUTPUT_DIRECTORY_REASON = "Output path is an existing directory"
+OUTPUT_PARENT_REASON = "Output directory must be a folder"
 
 
 @dataclass(frozen=True, slots=True)
-class SourceVideoIndex:
-    """출력이 원본 영상을 교체하는지 판정하는 원본 파일·폴더 식별자.
+class SourceMediaIndex:
+    """출력이 원본 영상이나 레코더 오디오를 교체하는지 판정하는 원본 파일·폴더 식별자.
 
     영상 탐색은 원본 폴더 바로 아래만 보므로 그 폴더에 이미 있는 지원 영상은 모두 원본이다.
     그래서 같은 이름, 대소문자만 다른 이름(`CLIP.MP4`), 배치의 다른 원본, 분석 리포트를
     재사용하는 동안이나 렌더 중에 추가된 원본을 한 기준으로 막는다. 다른 폴더의 하드 링크는
     원자 교체가 원본 데이터를 바꾸지 않지만 같은 파일이므로 보수적으로 거부한다.
-    출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만든다.
+    레코더 오디오는 파일만 보호하고 폴더는 보호하지 않는다. 출력은 항상 `.mp4`라 오디오 탐색 대상이 아니기
+    때문이다. 다만 녹음 조각이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라지므로
+    식별자로 비교한다. 없는 녹음 파일은 교체로 잃을 데이터가 없으므로 경로를 따로 비교하지 않는다.
+    파이프라인은 출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만들고, 렌더러는 렌더마다 그 영상과
+    녹음 조각만으로 만든다.
     """
 
-    paths: frozenset[Path]
-    file_ids: frozenset[tuple[int, int]]
-    directory_ids: frozenset[tuple[int, int]]
+    video_paths: frozenset[Path]
+    video_file_ids: frozenset[tuple[int, int]]
+    video_directory_ids: frozenset[tuple[int, int]]
+    audio_file_ids: frozenset[tuple[int, int]] = frozenset()
 
     @classmethod
-    def from_paths(cls, source_paths: Iterable[Path]) -> SourceVideoIndex:
-        discovered = tuple(source_paths)
-        file_ids = (_file_id(path) for path in discovered)
+    def from_paths(cls, video_paths: Iterable[Path], audio_paths: Iterable[Path] = ()) -> SourceMediaIndex:
+        videos = tuple(video_paths)
         # 링크 대상이 아니라 영상이 발견된 폴더를 보호한다.
-        directory_ids = (_file_id(directory) for directory in {path.parent for path in discovered})
+        directory_ids = (file_identity(directory) for directory in {path.parent for path in videos})
         return cls(
-            frozenset(path.resolve() for path in discovered),
-            frozenset(file_id for file_id in file_ids if file_id is not None),
+            frozenset(path.resolve() for path in videos),
+            _existing_identities(videos),
             frozenset(directory_id for directory_id in directory_ids if directory_id is not None),
+            _existing_identities(audio_paths),
         )
 
-    def protects(self, output_path: Path) -> bool:
-        if output_path.resolve() in self.paths:
-            return True
+    def overwrite_reason(self, output_path: Path) -> str | None:
+        """output_path가 원본을 교체하게 되면 그 사유를, 아니면 None을 돌려준다."""
+
+        resolved = output_path.resolve()
+        if resolved in self.video_paths:
+            return SOURCE_OVERWRITE_REASON
         # 조회할 수 없는 출력은 교체할 기존 파일이 없거나, 상위 폴더에 접근할 수 없어 렌더도 그 위치에 쓰지 못한다.
-        output_id = _file_id(output_path)
+        output_id = file_identity(output_path)
         if output_id is None:
-            return False
-        if output_id in self.file_ids:
-            return True
-        return (
+            return None
+        if output_id in self.video_file_ids:
+            return SOURCE_OVERWRITE_REASON
+        if output_id in self.audio_file_ids:
+            return SOURCE_AUDIO_OVERWRITE_REASON
+        if (
             output_path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
-            and _file_id(output_path.parent) in self.directory_ids
-        )
+            and file_identity(output_path.parent) in self.video_directory_ids
+        ):
+            return SOURCE_OVERWRITE_REASON
+        return None
+
+
+def _existing_identities(paths: Iterable[Path]) -> frozenset[tuple[int, int]]:
+    identities = (file_identity(path) for path in paths)
+    return frozenset(identity for identity in identities if identity is not None)
+
+
+def output_location_reason(output_path: Path) -> str | None:
+    """렌더 결과를 output_path로 옮길 수 없는 위치이면 사유를, 아니면 None을 돌려준다.
+
+    출력 자리의 폴더는 렌더를 마친 뒤 원자 이동이 `IsADirectoryError`로, 파일인 상위 경로는 폴더 생성이
+    `NotADirectoryError`로 실패해 배치 전체를 멈춘다. 출력 폴더 자체가 파일이면 원인을 알기 어려운
+    `[Errno 17] File exists` 오류가 된다. 그래서 렌더 전에 사유가 분명한 영상별 오류로 바꾼다. 출력 자리의
+    심볼릭 링크는 링크 자리만 교체되므로 허용한다. 권한 부족이나 링크 순환(`ELOOP`)은 여기서 판정하지 않으며,
+    폴더 생성 단계에서 생기면 배치를 멈추는 오류가 된다.
+    """
+
+    try:
+        return OUTPUT_DIRECTORY_REASON if stat.S_ISDIR(output_path.lstat().st_mode) else None
+    except FileNotFoundError:
+        pass
+    except NotADirectoryError:
+        # 출력 폴더나 그 상위 경로 중 하나가 파일이다.
+        return OUTPUT_PARENT_REASON
+    except OSError:
+        return None
+    # 없는 출력 폴더는 렌더 전에 만든다. 끊어진 심볼릭 링크는 없는 경로처럼 보이지만 그 아래에 폴더를 만들 수 없다.
+    ancestor = output_path.parent
+    while not ancestor.exists():
+        if ancestor.is_symlink():
+            return OUTPUT_PARENT_REASON
+        if ancestor == ancestor.parent:
+            return None
+        ancestor = ancestor.parent
+    return None
+
+
+def output_target_reason(output_path: Path, sources: SourceMediaIndex) -> str | None:
+    """원본 보호를 먼저 보고, 그다음 출력 위치를 본다."""
+
+    return sources.overwrite_reason(output_path) or output_location_reason(output_path)
 
 
 def resolve_output_path(
@@ -986,6 +1035,38 @@ class FFmpegAudioAnalyzer:
         )
 
 
+def _raise_for_output_target(output_path: Path, sources: SourceMediaIndex) -> None:
+    reason = output_target_reason(output_path, sources)
+    if reason is not None:
+        raise ValueError(reason)
+
+
+def _publish_new_output(temp_output: Path, output_path: Path) -> None:
+    """`--overwrite`가 없으면 렌더 중 같은 이름으로 생긴 파일도 교체하지 않고 temp_output을 공개한다.
+
+    표준 라이브러리에는 대상을 교체하지 않는 이름 변경이 없다. 그래서 `O_EXCL`로 출력 이름을 먼저 차지한 뒤
+    그 빈 자리만 원자 교체한다. 하드 링크로 공개하는 방법은 exFAT처럼 링크를 지원하지 않는 외장 디스크에서
+    실패한다. 차지한 뒤 교체 전까지 다른 프로세스가 그 자리를 교체하는 경쟁은 막지 못한다. 다만 공개에 실패하면
+    차지한 자리와 같은 파일일 때만 되돌려 그 사이 다른 프로세스가 원자 교체로 둔 파일은 지우지 않는다. 같은 자리에
+    직접 덮어쓴 내용은 성공한 공개와 마찬가지로 보호하지 못한다.
+    """
+
+    try:
+        descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise FileExistsError(f"Output already exists: {output_path}") from exc
+    try:
+        placeholder = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    try:
+        temp_output.replace(output_path)
+    except OSError:
+        if file_identity(output_path) == (placeholder.st_dev, placeholder.st_ino):
+            output_path.unlink(missing_ok=True)
+        raise
+
+
 class FFmpegRenderer:
     """임시 출력 후 원자적 교체와 libx265 폴백을 수행한다."""
 
@@ -1005,10 +1086,13 @@ class FFmpegRenderer:
         return self.render_with_report(plan).output_path
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
-        sources = SourceVideoIndex.from_paths((plan.video.path,))
-        if sources.protects(plan.output_path):
-            raise ValueError(SOURCE_OVERWRITE_REASON)
-        if plan.output_path.exists() and not plan.overwrite:
+        sources = SourceMediaIndex.from_paths(
+            (plan.video.path,),
+            dict.fromkeys(chunk.path for segment in plan.resolved_segments for chunk in segment.session.chunks),
+        )
+        _raise_for_output_target(plan.output_path, sources)
+        # 끊어진 링크도 공개 단계에서 기존 출력으로 거부되므로 렌더 전에 같은 기준으로 확인한다.
+        if os.path.lexists(plan.output_path) and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
         plan.output_path.parent.mkdir(parents=True, exist_ok=True)
         temp_output = plan.output_path.with_name(f".{plan.output_path.stem}.{uuid4().hex}.tmp{plan.output_path.suffix}")
@@ -1117,10 +1201,18 @@ class FFmpegRenderer:
                             "Final AAC validation failed",
                             audio_levels,
                         )
-            # 렌더 중 원본 폴더에 같은 이름의 영상이 들어왔을 수 있으므로 원자 교체 직전에 다시 확인한다.
-            if sources.protects(plan.output_path):
-                raise ValueError(SOURCE_OVERWRITE_REASON)
-            temp_output.replace(plan.output_path)
+            # 렌더 중 원본 폴더에 같은 이름의 영상이나 출력 자리에 폴더가 생겼을 수 있으므로 공개 직전에 다시 확인한다.
+            _raise_for_output_target(plan.output_path, sources)
+            try:
+                if plan.overwrite:
+                    temp_output.replace(plan.output_path)
+                else:
+                    _publish_new_output(temp_output, plan.output_path)
+            except FileExistsError:
+                raise
+            except OSError as exc:
+                # 공간 부족이나 확인 뒤 생긴 폴더처럼 공개 단계의 실패가 배치를 멈추지 않도록 영상별 오류로 남긴다.
+                raise RenderError(f"Failed to publish output: {exc}") from exc
             return RenderedOutput(plan.output_path, audio_levels)
         finally:
             temp_output.unlink(missing_ok=True)

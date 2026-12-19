@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, call
@@ -1058,6 +1059,76 @@ def test_파이프라인_처리는_probe에_실패한_원본도_보호_대상에
     renderer.render.assert_not_called()
     assert report.matches[0].status is MatchStatus.ERROR
     assert unprobed.read_bytes() == b"unprobed"
+
+
+@pytest.mark.parametrize(
+    ("first_stem", "second_stem"),
+    [
+        ("clip", "clip"),
+        ("Clip", "clip"),
+        (unicodedata.normalize("NFC", "café"), unicodedata.normalize("NFD", "café")),
+        # 정규화와 대소문자 접기의 순서에 따라 달라지는 쌍이다. 기본 APFS에서는 같은 이름이다.
+        ("\u0390", "\u03aa\u0301"),
+    ],
+)
+def test_파이프라인_처리는_출력_이름이_겹치는_영상을_어느_것도_렌더하지_않는다(
+    tmp_path: Path,
+    first_stem: str,
+    second_stem: str,
+) -> None:
+    # 확장자만 다른 원본이나 대소문자·유니코드 정규화만 다른 이름은 같은 출력 파일이 되어 먼저 렌더한 결과를 덮어쓴다.
+    video_dir = tmp_path / "video"
+    output_dir = tmp_path / "output"
+    bundle = _bundle_for(
+        video_dir / f"{first_stem}.mov",
+        video_dir / f"{second_stem}.mts",
+        video_dir / "other.mov",
+    )
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    assert [match.status for match in report.matches] == [MatchStatus.ERROR, MatchStatus.ERROR, MatchStatus.MATCHED]
+    assert {match.reason for match in report.matches[:2]} == {"Output path is shared with another video in this batch"}
+    assert [match.output_path for match in report.matches[:2]] == [None, None]
+    assert [decision.method for decision in report.video_processing if decision is not None] == [VideoMethod.COPY] * 3
+    assert [item.args[0].output_path for item in renderer.render.call_args_list] == [output_dir / "other.mp4"]
+
+
+def test_파이프라인_처리는_출력_경로의_폴더를_영상별_오류로_남기고_다음_영상을_처리한다(tmp_path: Path) -> None:
+    output_dir = tmp_path / "output"
+    (output_dir / "clip.mp4").mkdir(parents=True)
+    bundle = _bundle_for(tmp_path / "video" / "clip.mov", tmp_path / "video" / "other.mov")
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    assert [match.status for match in report.matches] == [MatchStatus.ERROR, MatchStatus.MATCHED]
+    assert report.matches[0].reason == "Output path is an existing directory"
+    assert [item.args[0].output_path for item in renderer.render.call_args_list] == [output_dir / "other.mp4"]
+    assert (output_dir / "clip.mp4").is_dir()
+
+
+def test_파이프라인_처리는_레코더_오디오와_같은_파일인_출력을_렌더하지_않는다(tmp_path: Path) -> None:
+    # 오디오 폴더의 녹음 파일이 출력 폴더의 실제 파일을 가리키는 링크인 경우다.
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    recorded = output_dir / "clip.mp4"
+    recorded.write_bytes(b"recorder audio")
+    chunk = tmp_path / "audio" / "REC001.WAV"
+    chunk.parent.mkdir()
+    chunk.symlink_to(recorded)
+    template = _bundle_for(tmp_path / "video" / "clip.mov")
+    session = RecordingSession("session-001", (AudioChunk(chunk, 30, 48_000, 2, "pcm_s24le", None),))
+    bundle = replace(template, sessions=(session,))
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].reason == "Output path must not overwrite source recorder audio"
+    assert chunk.read_bytes() == b"recorder audio"
 
 
 def test_파이프라인_처리는_잘못된_출력_접두사를_영상별_오류로_남긴다(tmp_path: Path) -> None:
