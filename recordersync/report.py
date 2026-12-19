@@ -153,8 +153,10 @@ UNSUPPORTED_DIRECT_WRITE_REASON = "Report path must be a writable FIFO, socket, 
 def _is_direct_write_descriptor(descriptor: int) -> bool:
     """FIFO·소켓·터미널·null 장치만 직접 쓴다.
 
-    표준 출력은 실행 환경에 따라 파이프·소켓·터미널일 수 있다. `/dev/rdiskN`처럼 저장 장치에 직접
-    접근하는 문자 장치도 있으므로 문자 장치 전체를 허용하지 않는다.
+    process substitution이나 `/dev/fd/N`으로 넘긴 서술자는 실행 환경에 따라 파이프·소켓·터미널일 수 있다.
+    stdout을 가리키는 경로는 이전처럼 거부하지 않는다. 다만 리포트 뒤에 CLI 출력이 이어 붙으므로 운영 가이드는
+    이 사용을 권장하지 않는다. `/dev/rdiskN`처럼 저장 장치에 직접 접근하는 문자 장치도 있으므로 문자 장치
+    전체를 허용하지 않는다.
     """
 
     status = os.fstat(descriptor)
