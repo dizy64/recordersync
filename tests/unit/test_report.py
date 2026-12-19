@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -52,6 +53,19 @@ def test_처리_리포트는_하드_링크로_연결된_기존_파일의_내용�
     assert linked.read_bytes() == b"linked data"
     assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["linked.bin", "report.json"]
+
+
+def test_처리_리포트는_파일_이름_한도에_가까운_이름에도_쓴다(tmp_path: Path) -> None:
+    report_path = tmp_path / f"{'r' * 245}.json"
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+    assert [path.name for path in tmp_path.iterdir()] == [report_path.name]
+
+
+def test_처리_리포트는_원자_교체할_수_없는_특수_파일에_직접_쓴다() -> None:
+    MatchReport(sessions=(), matches=()).write(Path(os.devnull))
 
 
 def test_매칭_리포트는_세션과_매칭과_요약을_직렬화한다() -> None:
