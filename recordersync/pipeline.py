@@ -181,7 +181,9 @@ OUTPUT_COLLISION_REASON = "Output path is shared with another video in this batc
 
 
 def _output_collision_key(path: Path) -> str:
-    return unicodedata.normalize("NFC", str(path)).casefold()
+    # 유니코드 표준의 정준 무대소문자 비교다. NFC 뒤 casefold만 하면 대소문자 접기가 만든 결합 문자 때문에
+    # 기본 APFS에서 같은 이름인 `\u0390`과 `\u03aa\u0301`을 다른 이름으로 본다.
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", str(path)).casefold())
 
 
 def find_output_collisions(matches: Sequence[AudioMatch]) -> frozenset[int]:

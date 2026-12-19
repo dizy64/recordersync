@@ -1067,6 +1067,8 @@ def test_파이프라인_처리는_probe에_실패한_원본도_보호_대상에
         ("clip", "clip"),
         ("Clip", "clip"),
         (unicodedata.normalize("NFC", "café"), unicodedata.normalize("NFD", "café")),
+        # 정규화와 대소문자 접기의 순서에 따라 달라지는 쌍이다. 기본 APFS에서는 같은 이름이다.
+        ("\u0390", "\u03aa\u0301"),
     ],
 )
 def test_파이프라인_처리는_출력_이름이_겹치는_영상을_어느_것도_렌더하지_않는다(
