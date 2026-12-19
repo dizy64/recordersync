@@ -55,6 +55,18 @@ class AnalysisBundle:
     def report(self) -> MatchReport:
         return MatchReport(sessions=self.sessions, matches=self.matches)
 
+    def source_paths(self) -> tuple[Path, ...]:
+        """이번 배치가 읽는 원본 영상과 레코더 오디오. probe에 실패한 영상도 포함한다."""
+        return tuple(
+            dict.fromkeys(
+                (
+                    *(match.video_path for match in self.matches),
+                    *(video.path for video in self.videos),
+                    *(chunk.path for session in self.sessions for chunk in session.chunks),
+                )
+            )
+        )
+
     def source_index(self) -> SourceVideoIndex:
         """probe에 실패한 영상까지 포함한 배치 원본의 보호 기준. 호출할 때의 파일 상태를 읽는다."""
         return SourceVideoIndex.from_paths(

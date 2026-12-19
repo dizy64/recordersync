@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +14,7 @@ from recordersync import __version__
 from recordersync.analysis_plan import load_analysis_report, write_analysis_report
 from recordersync.audio_levels import AudioLevelPolicy, OutputChannelLayout
 from recordersync.matching import MatchOptions
+from recordersync.media import SUPPORTED_MEDIA_EXTENSIONS, is_source_media_file, opened_file_identity
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, MatchStatus
 from recordersync.pipeline import (
@@ -30,14 +33,16 @@ from recordersync.render import RenderMode, validate_output_affix
 from recordersync.report import (
     MatchReport,
     ReportLanguage,
+    can_write_directly,
     format_audio_level_summary,
     format_mix_recommendation_summary,
     format_video_processing_summary,
+    is_special_file,
 )
 from recordersync.video_processing import VideoMode, VideoProcessingDecision
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 
 _DEFAULT_MATCH_OPTIONS = MatchOptions()
@@ -121,7 +126,12 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="출력 디렉터리(기본: VIDEO_DIR/replace)",
     )
-    input_output.add_argument("--report", type=Path, default=None, help="JSON 리포트 저장 경로")
+    input_output.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        help="JSON 리포트 저장 경로(영상·오디오 확장자와 원본 미디어를 가리키는 경로는 거부)",
+    )
     input_output.add_argument(
         "--report-language",
         choices=[language.value for language in ReportLanguage],
@@ -339,17 +349,22 @@ def _recommended_process_command(
         return None
 
     command = ["recordersync", "process", str(args.video_dir)]
-    if args.report is not None:
-        command.extend(("--analysis-report", str(args.report.resolve())))
+    # `/dev/null`·FIFO·터미널에 쓴 분석 리포트는 다시 읽을 수 없으므로 재분석 명령을 추천한다.
+    reusable_report: Path | None = args.report
+    if reusable_report is not None and is_special_file(reusable_report):
+        reusable_report = None
+    if reusable_report is not None:
+        # 리포트는 링크 대상이 아니라 링크 자리에 쓰이므로 마지막 이름은 따라가지 않는다.
+        command.extend(("--analysis-report", str(reusable_report.parent.resolve() / reusable_report.name)))
     elif args.audio_dir is not None:
         command.extend(("--audio-dir", str(args.audio_dir)))
     if args.output_dir is not None:
         command.extend(("--output-dir", str(args.output_dir)))
-    if args.report is None and args.min_confidence != _DEFAULT_MATCH_OPTIONS.min_confidence:
+    if reusable_report is None and args.min_confidence != _DEFAULT_MATCH_OPTIONS.min_confidence:
         command.extend(("--min-confidence", _format_cli_number(args.min_confidence)))
-    if args.report is None and args.min_peak_margin != _DEFAULT_MATCH_OPTIONS.min_peak_margin:
+    if reusable_report is None and args.min_peak_margin != _DEFAULT_MATCH_OPTIONS.min_peak_margin:
         command.extend(("--min-peak-margin", _format_cli_number(args.min_peak_margin)))
-    if args.report is None and args.session_gap_seconds != _DEFAULT_SESSION_GAP_SECONDS:
+    if reusable_report is None and args.session_gap_seconds != _DEFAULT_SESSION_GAP_SECONDS:
         command.extend(("--session-gap-seconds", _format_cli_number(args.session_gap_seconds)))
     if recommendation.mode is RecommendationMode.FALLBACK:
         if recommendation.minimum_contiguous_seconds is None:
@@ -478,8 +493,108 @@ def _validate_process_options(
         or args.session_gap_seconds != _DEFAULT_SESSION_GAP_SECONDS
     ):
         parser.error("--analysis-report cannot be combined with analysis options")
-    if args.report is not None and args.analysis_report.resolve() == args.report.resolve():
-        parser.error("--analysis-report and --report must use different paths")
+
+
+REPORT_SOURCE_OVERWRITE_REASON = "Report path must not replace source media"
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """경로 문자열이 달라도 대소문자 무시 파일 시스템, 하드 링크, 심볼릭 링크로 같은 파일이면 참이다."""
+
+    if first.resolve() == second.resolve():
+        return True
+    first_id = opened_file_identity(first)
+    return first_id is not None and first_id == opened_file_identity(second)
+
+
+PROCESS_REPORT_NAME = "recordersync-report.json"
+
+
+def _report_path(args: argparse.Namespace, output_dir: Path) -> Path | None:
+    report: Path | None = args.report
+    if report is None and args.command == "process" and not args.dry_run:
+        report = output_dir / PROCESS_REPORT_NAME
+    return report
+
+
+def _report_folder(path: Path) -> Path | None:
+    """리포트를 만들 가장 가까운 기존 상위 폴더를 찾는다. 파일을 만들 수 없는 위치이면 None이다."""
+
+    if path.is_dir():
+        return None
+    ancestor = path.parent
+    # 끊어진 심볼릭 링크는 없는 경로처럼 보이지만 그 아래에 폴더를 만들 수 없다.
+    while not ancestor.exists() and not ancestor.is_symlink() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    return ancestor if ancestor.is_dir() else None
+
+
+def _path_key(path: Path) -> str:
+    return unicodedata.normalize("NFC", str(path.resolve())).casefold()
+
+
+def _may_be_same_path(first: Path, second: Path) -> bool:
+    """아직 없는 경로도 대소문자·유니코드 정규화를 무시하는 파일 시스템에서 같은 위치가 될 수 있으면 참이다."""
+
+    return _same_file(first, second) or _path_key(first) == _path_key(second)
+
+
+def _validate_report_option(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """리포트는 JSON이므로 영상·오디오 확장자를 쓸 이유가 없다.
+
+    확장자로 거부하면 원본 폴더의 미디어, 대소문자만 다른 경로, 이번 실행에서 매칭하지 않은 미디어를
+    파일 시스템과 무관하게 함께 막는다. 인자만으로 판정하므로 인자 오류로 끝낸다.
+    """
+
+    if args.report is not None and args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
+        parser.error("--report must not use a video or audio file extension")
+
+
+def _ensure_report_location(args: argparse.Namespace, report_path: Path | None, output_dir: Path) -> None:
+    """리포트를 쓸 수 없거나 입력 분석 리포트를 교체할 경로를 분석 전에 거부한다.
+
+    파일 시스템 상태에 따라 달라지는 검사이므로 인자 오류(2)가 아니라 실행 오류(1)로 끝낸다. 종료 코드 2는
+    부분 결과로 안내되므로, 자동화가 그 경로에 남아 있는 이전 리포트를 이번 결과로 읽을 수 있기 때문이다.
+    """
+
+    if report_path is None:
+        return
+    default_path = args.report is None
+    if is_special_file(report_path):
+        if not can_write_directly(report_path):
+            raise ValueError("--report must be a writable FIFO, socket, terminal, or null device")
+    else:
+        folder = _report_folder(report_path)
+        if folder is None:
+            if default_path:
+                raise ValueError("default process report path must be a file path; pass a different --report")
+            raise ValueError("--report must be a file path")
+        # 일반 파일은 원자 교체하므로 폴더 쓰기 권한이 필요하다. 제자리 쓰기로 대신하지 않는 이유는
+        # macOS의 /dev/fd/N처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
+        if not os.access(folder, os.W_OK):
+            if default_path:
+                raise ValueError("default process report path must be in a writable folder; pass a different --report")
+            raise ValueError("--report must be in a writable folder")
+    # 분석 리포트를 이 위치에 두면 추천 process 명령의 기본 리포트가 그 입력을 덮어쓰게 되어 실행이 거부된다.
+    if args.command == "analyze" and _may_be_same_path(report_path, output_dir / PROCESS_REPORT_NAME):
+        raise ValueError("analyze --report must not be the default process report path")
+    analysis_report = getattr(args, "analysis_report", None)
+    if analysis_report is None or not _same_file(analysis_report, report_path):
+        return
+    if default_path:
+        raise ValueError("--analysis-report must not be the default process report path; pass a different --report")
+    raise ValueError("--analysis-report and --report must use different paths")
+
+
+def _ensure_report_keeps_sources(
+    report_path: Path | None,
+    source_dirs: Iterable[Path],
+    source_files: Iterable[Path] = (),
+) -> None:
+    """미디어 확장자가 아닌 링크로 원본 미디어를 가리키는 리포트 경로를 분석·렌더 전에 거부한다."""
+
+    if report_path is not None and is_source_media_file(report_path, source_dirs, source_files):
+        raise ValueError(REPORT_SOURCE_OVERWRITE_REASON)
 
 
 def _validate_auto_mix_options(
@@ -579,15 +694,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     render_mode = RenderMode(args.mode) if args.command == "process" else RenderMode.REPLACE
     mix_profile = MixProfile(args.mix_profile) if args.command == "process" else MixProfile.CONSERVATIVE
     _validate_process_options(parser, args, render_mode)
+    _validate_report_option(parser, args)
     audio_level_policy = _audio_level_policy(parser, args)
+    report_path = _report_path(args, output_dir)
 
     try:
+        _ensure_report_location(args, report_path, output_dir)
+        _ensure_report_keeps_sources(report_path, (args.video_dir, audio_dir))
         bundle = _analysis_bundle(
             args,
             pipeline,
             audio_dir=audio_dir,
             output_dir=output_dir,
         )
+        # 재사용 분석 리포트의 오디오는 VIDEO_DIR 밖에 있고 미디어 확장자가 없는 실제 경로일 수 있으므로
+        # 기록된 원본 파일 자체와 그 폴더로 다시 확인한다.
+        source_paths = bundle.source_paths()
+        _ensure_report_keeps_sources(report_path, (path.parent for path in source_paths), source_paths)
         if args.command == "analyze":
             report = bundle.report()
             report = replace(
@@ -627,9 +750,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "process":
             _print_process_summaries(report)
 
-        report_path = args.report
-        if report_path is None and args.command == "process" and not args.dry_run:
-            report_path = output_dir / "recordersync-report.json"
         if report_path is not None:
             if args.command == "analyze":
                 write_analysis_report(

@@ -20,7 +20,7 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
-from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo
+from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo, file_identity
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.video_processing import (
     VideoDecisionReason,
@@ -237,15 +237,6 @@ def validate_output_affix(value: str) -> str:
 SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
 
 
-def _file_id(path: Path) -> tuple[int, int] | None:
-    """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_dev, stat.st_ino
-
-
 @dataclass(frozen=True, slots=True)
 class SourceVideoIndex:
     """출력이 원본 영상을 교체하는지 판정하는 원본 파일·폴더 식별자.
@@ -264,9 +255,9 @@ class SourceVideoIndex:
     @classmethod
     def from_paths(cls, source_paths: Iterable[Path]) -> SourceVideoIndex:
         discovered = tuple(source_paths)
-        file_ids = (_file_id(path) for path in discovered)
+        file_ids = (file_identity(path) for path in discovered)
         # 링크 대상이 아니라 영상이 발견된 폴더를 보호한다.
-        directory_ids = (_file_id(directory) for directory in {path.parent for path in discovered})
+        directory_ids = (file_identity(directory) for directory in {path.parent for path in discovered})
         return cls(
             frozenset(path.resolve() for path in discovered),
             frozenset(file_id for file_id in file_ids if file_id is not None),
@@ -277,14 +268,14 @@ class SourceVideoIndex:
         if output_path.resolve() in self.paths:
             return True
         # 조회할 수 없는 출력은 교체할 기존 파일이 없거나, 상위 폴더에 접근할 수 없어 렌더도 그 위치에 쓰지 못한다.
-        output_id = _file_id(output_path)
+        output_id = file_identity(output_path)
         if output_id is None:
             return False
         if output_id in self.file_ids:
             return True
         return (
             output_path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
-            and _file_id(output_path.parent) in self.directory_ids
+            and file_identity(output_path.parent) in self.directory_ids
         )
 
 

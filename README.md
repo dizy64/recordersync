@@ -210,7 +210,7 @@ uv run recordersync process ~/Videos/day1 \
 7. 전체 일치는 `replace`, 안전 기준을 추가로 통과한 부분 일치는 `fallback`을 추천합니다. 추천은 안내일 뿐 처리 모드를 자동으로 선택하거나 영상을 생성하지 않습니다.
 8. 승인된 영상은 AAC MP4로 출력합니다. 호환되는 원본 영상 스트림은 재인코딩 없이 복사하고, 그 외에는 원본 표시 해상도, 가로·세로 방향, 프레임 타임스탬프를 유지한 HEVC 10-bit로 인코딩합니다. 스마트폰 회전 메타데이터는 인코딩 시 화면 방향으로 적용하며 VFR도 보존합니다.
 
-기본 출력 이름은 `replace/<원본명>.mp4`입니다. 접두사·접미사가 필요할 때만 `--output-prefix`와 `--output-suffix`를 지정합니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며, 출력 경로가 원본 영상과 같은 파일이거나 원본 폴더에 이미 있는 영상이면 overwrite 여부와 관계없이 거부합니다. 같은 폴더의 `clip.mov` 출력이 원본 `clip.mp4`를 가리키는 경우, 대소문자만 다른 경로, 분석 리포트를 만든 뒤 원본 폴더에 추가된 영상, 이전 실행이 원본 폴더에 남긴 출력도 포함합니다.
+기본 출력 이름은 `replace/<원본명>.mp4`입니다. 접두사·접미사가 필요할 때만 `--output-prefix`와 `--output-suffix`를 지정합니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며, 출력 경로가 원본 영상과 같은 파일이거나 원본 폴더에 이미 있는 영상이면 overwrite 여부와 관계없이 거부합니다. 같은 폴더의 `clip.mov` 출력이 원본 `clip.mp4`를 가리키는 경우, 대소문자만 다른 경로, 분석 리포트를 만든 뒤 원본 폴더에 추가된 영상, 이전 실행이 원본 폴더에 남긴 출력도 포함합니다. `--report`에는 영상·오디오 확장자를 쓸 수 없고, 원본 영상·레코더 오디오와 같은 파일을 가리키는 링크도 분석 전에 거부합니다.
 
 ### 매칭 상태
 
@@ -224,7 +224,7 @@ uv run recordersync process ~/Videos/day1 \
 
 부분 일치의 자동 추천은 confidence 0.75, peak margin 0.05, 영상 커버리지 10% 이상이고, 영상 길이의 25% 또는 30초 중 짧은 값 이상인 연속 일치 구간이 있을 때만 `fallback`입니다. 짧고 분산된 반복음 오탐은 `partial`이어도 처리 보류로 표시합니다.
 
-종료 코드는 전체 성공 `0`, 일부 미매칭·애매함·오류 `2`, 입력이나 세션 분석의 치명적 실패 `1`입니다. fallback process에서 렌더된 `partial`은 성공에 포함되지만 analyze의 부분 진단은 종료 코드 2입니다. `process`는 기본적으로 출력 디렉터리에 `recordersync-report.json`을 저장합니다.
+종료 코드는 전체 성공 `0`, 일부 미매칭·애매함·오류 `2`, 입력이나 세션 분석의 치명적 실패 `1`입니다. 잘못된 인자도 `2`로 끝나지만 이때는 분석을 시작하지 않고 JSON과 리포트를 쓰지 않습니다. 리포트 경로가 폴더이거나 쓸 수 없는 폴더·지원하지 않는 장치에 있거나 원본·입력 분석 리포트와 겹치면 분석 전에 `1`로 끝납니다. fallback process에서 렌더된 `partial`은 성공에 포함되지만 analyze의 부분 진단은 종료 코드 2입니다. `process`는 기본적으로 출력 디렉터리에 `recordersync-report.json`을 저장합니다.
 
 선택된 오디오·영상 파일과 오디오 분석/영상 매칭/렌더 진행률은 표준 오류에 표시합니다. `analyze`의 기본 stdout은 사람용 목록이며 `--json`을 지정하면 기존 전체 JSON으로 바뀝니다. `process` stdout과 `--report` 파일은 계속 JSON을 사용합니다.
 
@@ -235,7 +235,7 @@ uv run recordersync process ~/Videos/day1 \
 --output-dir DIR              출력 디렉터리(기본: VIDEO_DIR/replace)
 --output-prefix TEXT          출력 파일명 앞에 붙일 문자열(기본: 없음)
 --output-suffix TEXT          출력 파일명 뒤에 붙일 문자열(기본: 없음)
---report PATH                 JSON 리포트 저장 경로
+--report PATH                 JSON 리포트 저장 경로(영상·오디오 확장자와 원본 미디어를 가리키는 경로는 거부)
 --report-language ko|en       리포트 사유 언어(기본: ko)
 --json                        analyze 전체 JSON을 stdout에 출력
 --partial                     기본 부분 구간 분석을 명시적으로 유지(호환 옵션)

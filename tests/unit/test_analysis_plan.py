@@ -63,6 +63,19 @@ def _bundle(tmp_path: Path) -> AnalysisBundle:
     return AnalysisBundle((session,), (video,), (match,))
 
 
+def test_분석_리포트는_하드_링크로_연결된_기존_파일의_내용을_바꾸지_않고_교체한다(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    linked = tmp_path / "linked.bin"
+    linked.write_bytes(b"linked data")
+    report_path = tmp_path / "analysis.json"
+    report_path.hardlink_to(linked)
+
+    write_analysis_report(bundle.report(), bundle, report_path)
+
+    assert linked.read_bytes() == b"linked data"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["analysis_inputs"]["version"] == 3
+
+
 def test_분석_리포트는_입력_메타데이터를_검증해_번들을_복원한다(tmp_path: Path) -> None:
     bundle = _bundle(tmp_path)
     report_path = tmp_path / "analysis.json"
