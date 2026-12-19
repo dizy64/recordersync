@@ -1106,6 +1106,62 @@ def test_렌더러는_렌더_중_출력_경로에_생긴_폴더를_영상별_오
     assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
 
 
+def test_렌더러는_덮어쓰기_없이_렌더_중_생긴_같은_이름의_출력을_교체하지_않는다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        output.write_bytes(b"created during render")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(FileExistsError, match="Output already exists"),
+    ):
+        renderer.render(plan)
+
+    assert output.read_bytes() == b"created during render"
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
+
+
+def test_렌더러는_덮어쓰기_없이_새_출력만_공개하고_임시_파일을_남기지_않는다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    with patch.object(renderer, "_run", side_effect=run):
+        rendered = renderer.render(plan)
+
+    assert rendered == output
+    assert output.read_bytes() == b"rendered"
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
+
+
+def test_렌더러는_덮어쓰기_없이_공개에_실패하면_차지한_출력_이름을_되돌린다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        patch.object(Path, "replace", side_effect=PermissionError("denied")),
+        pytest.raises(PermissionError),
+    ):
+        renderer.render(plan)
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_렌더러는_레코더_오디오와_같은_파일인_출력을_교체하지_않는다(tmp_path: Path) -> None:
     # 오디오 폴더의 녹음 파일이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라진다.
     output = tmp_path / "out" / "clip.mp4"

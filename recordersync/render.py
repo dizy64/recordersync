@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import tempfile
@@ -975,6 +976,26 @@ def _raise_for_output_target(output_path: Path, sources: SourceMediaIndex) -> No
         raise ValueError(reason)
 
 
+def _publish_new_output(temp_output: Path, output_path: Path) -> None:
+    """`--overwrite`가 없으면 렌더 중 같은 이름으로 생긴 파일도 교체하지 않고 temp_output을 공개한다.
+
+    표준 라이브러리에는 대상을 교체하지 않는 이름 변경이 없다. 그래서 `O_EXCL`로 출력 이름을 먼저 차지한 뒤
+    그 빈 자리만 원자 교체한다. 하드 링크로 공개하는 방법은 exFAT처럼 링크를 지원하지 않는 외장 디스크에서
+    실패한다. 차지한 뒤 교체 전까지 다른 프로세스가 그 자리를 교체하는 경쟁은 막지 못한다.
+    """
+
+    try:
+        descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise FileExistsError(f"Output already exists: {output_path}") from exc
+    os.close(descriptor)
+    try:
+        temp_output.replace(output_path)
+    except OSError:
+        output_path.unlink(missing_ok=True)
+        raise
+
+
 class FFmpegRenderer:
     """임시 출력 후 원자적 교체와 libx265 폴백을 수행한다."""
 
@@ -1110,7 +1131,10 @@ class FFmpegRenderer:
                         )
             # 렌더 중 원본 폴더에 같은 이름의 영상이나 출력 자리에 폴더가 생겼을 수 있으므로 공개 직전에 다시 확인한다.
             _raise_for_output_target(plan.output_path, sources)
-            temp_output.replace(plan.output_path)
+            if plan.overwrite:
+                temp_output.replace(plan.output_path)
+            else:
+                _publish_new_output(temp_output, plan.output_path)
             return RenderedOutput(plan.output_path, audio_levels)
         finally:
             temp_output.unlink(missing_ok=True)
