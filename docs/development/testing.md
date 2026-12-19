@@ -76,7 +76,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 기존 출력이 `--overwrite` 없이 보존되는가
 - 기본 출력명에 자동 suffix가 없고 명시한 prefix/suffix만 적용되는가
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
-- 출력이 하드 링크·대소문자 차이·같은 배치의 다른 원본과 같은 파일이 되면 dry-run과 process 모두 렌더 전에 오류로 남기는가
+- 출력이 원본과 같은 파일이거나 원본 폴더에 이미 있는 영상이면 `--overwrite`여도 렌더 전에 오류로 남기는가. 배치의 다른 원본과 분석 뒤 추가된 원본은 dry-run과 process 모두, 다른 폴더의 하드 링크와 probe에 실패한 원본은 process, 대소문자 차이와 렌더 중 추가된 원본은 렌더러에서 확인한다
 - 가로·세로 입력 모두 고정 scale/pad/crop/overlay 없이 원본 표시 해상도를 유지하는가
 - 고정 `-r` 없이 `-fps_mode:v passthrough`로 원본 프레임 타임스탬프를 유지하는가
 - `--video-mode auto`가 MOV/MP4, `hvc1`·`avc1`, display matrix 없음, SDR, BT.709 또는 미지정 색 기준인 영상만 복사하고 차단 사유를 정해진 순서로 고르는가
@@ -193,6 +193,7 @@ CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 �
 - 별도 플래그 없이 부분 매칭을 찾고 실행 가능한 배치 `fallback` 명령을 추천하는가
 - 반복되는 끝 구간을 과도한 clock drift로 오인해 외부 음원 속도를 바꾸지 않는가
 - 저장한 분석 리포트를 process에서 재사용할 때 오디오 분석·영상 매칭 없이 렌더하는가
+- 분석 리포트를 재사용할 때 분석 뒤 원본 폴더에 추가된 같은 이름의 영상을 dry-run과 process 모두 덮어쓰지 않고 `error`로 남기는가
 - 선택 파일과 세 단계 진행률, 한국어 JSON 리포트가 분리 출력되는가
 - static gain만 적용한 최종 AAC가 목표 LUFS, 최대 dBTP, stereo, 48kHz 검증을 통과하는가
 - 임시 디렉터리 삭제 후 저장소에 미디어가 남지 않는가

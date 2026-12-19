@@ -20,7 +20,7 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
-from recordersync.media import VideoInfo
+from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.video_processing import (
     VideoDecisionReason,
@@ -237,29 +237,55 @@ def validate_output_affix(value: str) -> str:
 SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
 
 
-def _is_same_file(output_path: Path, source_path: Path) -> bool:
-    """경로 문자열이 달라도 같은 파일을 가리키면 원본으로 본다.
-
-    macOS 기본 APFS처럼 대소문자를 구분하지 않는 파일 시스템에서는 `CLIP.MP4`와
-    `CLIP.mp4`가 같은 파일이지만 `Path.resolve()`는 서로 다른 경로를 반환한다.
-    하드 링크도 같은 이유로 resolve 비교만으로는 막을 수 없다. 아직 없는 출력은
-    기존 원본일 수 없으므로 파일 정보를 조회하지 않는다.
-    """
-    if output_path.resolve() == source_path.resolve():
-        return True
-    if not output_path.exists():
-        return False
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
     try:
-        return output_path.samefile(source_path)
-    except FileNotFoundError:
-        return False
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
 
 
-def output_overwrites_source(output_path: Path, source_paths: Iterable[Path]) -> bool:
-    """출력 경로가 배치의 어떤 원본 영상과 같은 파일인지 확인한다."""
-    if not output_path.exists():
-        return False
-    return any(_is_same_file(output_path, source_path) for source_path in source_paths)
+@dataclass(frozen=True, slots=True)
+class SourceVideoIndex:
+    """출력이 원본 영상을 교체하는지 판정하는 원본 파일·폴더 식별자.
+
+    영상 탐색은 원본 폴더 바로 아래만 보므로 그 폴더에 이미 있는 지원 영상은 모두 원본이다.
+    그래서 같은 이름, 대소문자만 다른 이름(`CLIP.MP4`), 배치의 다른 원본, 분석 리포트를
+    재사용하는 동안이나 렌더 중에 추가된 원본을 한 기준으로 막는다. 다른 폴더의 하드 링크는
+    원자 교체가 원본 데이터를 바꾸지 않지만 같은 파일이므로 보수적으로 거부한다.
+    출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만든다.
+    """
+
+    paths: frozenset[Path]
+    file_ids: frozenset[tuple[int, int]]
+    directory_ids: frozenset[tuple[int, int]]
+
+    @classmethod
+    def from_paths(cls, source_paths: Iterable[Path]) -> SourceVideoIndex:
+        discovered = tuple(source_paths)
+        file_ids = (_file_id(path) for path in discovered)
+        # 링크 대상이 아니라 영상이 발견된 폴더를 보호한다.
+        directory_ids = (_file_id(directory) for directory in {path.parent for path in discovered})
+        return cls(
+            frozenset(path.resolve() for path in discovered),
+            frozenset(file_id for file_id in file_ids if file_id is not None),
+            frozenset(directory_id for directory_id in directory_ids if directory_id is not None),
+        )
+
+    def protects(self, output_path: Path) -> bool:
+        if output_path.resolve() in self.paths:
+            return True
+        # 조회할 수 없는 출력은 교체할 기존 파일이 없거나, 상위 폴더에 접근할 수 없어 렌더도 그 위치에 쓰지 못한다.
+        output_id = _file_id(output_path)
+        if output_id is None:
+            return False
+        if output_id in self.file_ids:
+            return True
+        return (
+            output_path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
+            and _file_id(output_path.parent) in self.directory_ids
+        )
 
 
 def resolve_output_path(
@@ -913,7 +939,8 @@ class FFmpegRenderer:
         return self.render_with_report(plan).output_path
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
-        if _is_same_file(plan.output_path, plan.video.path):
+        sources = SourceVideoIndex.from_paths((plan.video.path,))
+        if sources.protects(plan.output_path):
             raise ValueError(SOURCE_OVERWRITE_REASON)
         if plan.output_path.exists() and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
@@ -1024,6 +1051,9 @@ class FFmpegRenderer:
                             "Final AAC validation failed",
                             audio_levels,
                         )
+            # 렌더 중 원본 폴더에 같은 이름의 영상이 들어왔을 수 있으므로 원자 교체 직전에 다시 확인한다.
+            if sources.protects(plan.output_path):
+                raise ValueError(SOURCE_OVERWRITE_REASON)
             temp_output.replace(plan.output_path)
             return RenderedOutput(plan.output_path, audio_levels)
         finally:

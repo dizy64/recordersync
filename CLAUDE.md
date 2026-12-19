@@ -43,7 +43,7 @@
 
 사람용 `analyze` 마지막에는 배치 전체의 권장 `process` 명령을 셸 형식으로 표시하고, `analyze --json`과 분석 `--report`에는 같은 명령을 `recommended_command` argv 배열로 제공한다. fallback 추천 명령은 `--recommended-only`로 안전 기준을 통과한 부분 매칭만 렌더한다. 이 추천은 렌더를 자동 실행하거나 사용자가 명시한 process 모드를 바꾸지 않는다. 분석 `--report`를 지정하면 추천 명령에 `--analysis-report`를 포함해 디코딩과 매칭을 반복하지 않는다. stdout JSON은 재사용 계획으로 간주하지 않는다.
 
-기본 출력 파일명은 `<원본 stem>.mp4`이며 자동 접두사·접미사를 붙이지 않는다. 사용자가 명시한 `--output-prefix/--output-suffix`만 적용하고 경로 구분자를 거부한다. 어떤 경우에도 출력 경로가 원본 영상이나 같은 배치의 다른 원본과 같은 파일이면 `--overwrite` 여부와 무관하게 렌더하지 않는다.
+기본 출력 파일명은 `<원본 stem>.mp4`이며 자동 접두사·접미사를 붙이지 않는다. 사용자가 명시한 `--output-prefix/--output-suffix`만 적용하고 경로 구분자를 거부한다. 어떤 경우에도 출력 경로가 원본 영상과 같은 파일이거나 원본 폴더에 이미 있는 영상이면 `--overwrite` 여부와 무관하게 렌더하지 않는다.
 
 ## 검증과 병합
 

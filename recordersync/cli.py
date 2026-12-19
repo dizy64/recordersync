@@ -400,6 +400,7 @@ def _dry_run_report(
     if not isinstance(bundle, AnalysisBundle):
         raise TypeError("bundle must be AnalysisBundle")
     videos = {video.path: video for video in bundle.videos}
+    sources = bundle.source_index()
     matches: list[AudioMatch] = []
     video_processing: list[VideoProcessingDecision | None] = []
     for match in bundle.matches:
@@ -419,7 +420,7 @@ def _dry_run_report(
                 plan_output_path(
                     planned_match,
                     output_dir,
-                    bundle.source_paths,
+                    sources,
                     output_prefix=output_prefix,
                     output_suffix=output_suffix,
                 )

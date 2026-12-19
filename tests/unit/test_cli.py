@@ -1178,3 +1178,24 @@ def test_메인_모의_실행은_배치의_원본과_같은_파일이_되는_출
     assert [match["status"] for match in payload["matches"]] == ["error", "error"]
     assert [match["output"] for match in payload["matches"]] == [None, None]
     assert {match["reason"] for match in payload["matches"]} == {"출력 경로는 원본 영상을 덮어쓸 수 없습니다."}
+
+
+def test_메인_모의_실행은_분석_뒤_원본_폴더에_추가된_영상을_덮어쓸_출력을_오류로_보고한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mov = tmp_path / "clip.mov"
+    mov.write_bytes(b"mov")
+    (tmp_path / "clip.mp4").write_bytes(b"added")
+    video = _copyable_video(mov)
+    bundle = AnalysisBundle(sessions=(), videos=(video,), matches=(AudioMatch(mov, 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), "--dry-run", "--output-dir", str(tmp_path), "--overwrite"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["matches"][0]["status"] == "error"
+    assert payload["matches"][0]["reason"] == "출력 경로는 원본 영상을 덮어쓸 수 없습니다."

@@ -990,6 +990,46 @@ def test_렌더러는_대소문자만_다른_원본_경로를_덮어쓰지_않�
     assert source.read_bytes() == b"source"
 
 
+def test_렌더러는_원본_폴더에_이미_있는_다른_영상을_덮어쓰지_않는다(tmp_path: Path) -> None:
+    source = tmp_path / "clip.mov"
+    other_source = tmp_path / "clip.mp4"
+    source.write_bytes(b"source")
+    other_source.write_bytes(b"other source")
+    plan = RenderPlan(replace(_video(), path=source), _session(), other_source, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert other_source.read_bytes() == b"other source"
+
+
+def test_렌더러는_렌더_중_원본_폴더에_추가된_영상을_교체하지_않는다(tmp_path: Path) -> None:
+    source = tmp_path / "clip.mov"
+    output = tmp_path / "clip.mp4"
+    source.write_bytes(b"source")
+    plan = RenderPlan(replace(_video(), path=source), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        output.write_bytes(b"added during render")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    assert output.read_bytes() == b"added during render"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.mov", "clip.mp4"]
+
+
 def test_렌더러는_출력_폴더_자리에_파일이_있으면_영상별_오류로_거부한다(tmp_path: Path) -> None:
     blocker = tmp_path / "not-a-directory"
     blocker.write_bytes(b"file")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, call
@@ -987,3 +988,78 @@ def test_파이프라인_처리는_배치의_다른_원본과_같은_파일이_�
     assert [match.status for match in report.matches] == [MatchStatus.ERROR, MatchStatus.ERROR]
     assert {match.reason for match in report.matches} == {"Output path must not overwrite the source video"}
     assert (mov.read_bytes(), mp4.read_bytes()) == (b"mov", b"mp4")
+
+
+def _bundle_for(*video_paths: Path, extra_matches: tuple[AudioMatch, ...] = ()) -> AnalysisBundle:
+    template, _ = _copy_bundle()
+    videos = tuple(replace(template.videos[0], path=path) for path in video_paths)
+    matched = tuple(
+        AudioMatch(video.path, 5, MatchStatus.MATCHED, session_id="session-001", external_start_seconds=3)
+        for video in videos
+    )
+    return AnalysisBundle(sessions=template.sessions, videos=videos, matches=(*matched, *extra_matches))
+
+
+def test_파이프라인_처리는_분석_뒤_원본_폴더에_추가된_영상을_덮어쓰지_않는다(tmp_path: Path) -> None:
+    # 분석 리포트를 재사용하는 동안 원본 폴더에 새 원본 clip.mp4가 들어온 경우다.
+    mov = tmp_path / "clip.mov"
+    mov.write_bytes(b"mov")
+    bundle = _bundle_for(mov)
+    added = tmp_path / "clip.mp4"
+    added.write_bytes(b"added")
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].reason == "Output path must not overwrite the source video"
+    assert added.read_bytes() == b"added"
+
+
+def test_파이프라인_처리는_다른_폴더에서_원본과_같은_파일인_출력을_렌더하지_않는다(tmp_path: Path) -> None:
+    # 출력 폴더의 clip.mp4가 원본 폴더의 다른 원본 other.mp4와 같은 파일(하드 링크)인 경우다.
+    video_dir = tmp_path / "video"
+    output_dir = tmp_path / "output"
+    video_dir.mkdir()
+    output_dir.mkdir()
+    mov = video_dir / "clip.mov"
+    other = video_dir / "other.mp4"
+    mov.write_bytes(b"mov")
+    other.write_bytes(b"other")
+    os.link(other, output_dir / "clip.mp4")
+    bundle = _bundle_for(mov, extra_matches=(AudioMatch(other, 5, MatchStatus.UNMATCHED),))
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert other.read_bytes() == b"other"
+
+
+def test_파이프라인_처리는_probe에_실패한_원본도_덮어쓰지_않는다(tmp_path: Path) -> None:
+    mov = tmp_path / "clip.mov"
+    unprobed = tmp_path / "clip.mp4"
+    mov.write_bytes(b"mov")
+    unprobed.write_bytes(b"unprobed")
+    probe_failure = AudioMatch(unprobed, 0, MatchStatus.ERROR, reason="ffprobe failed")
+    bundle = _bundle_for(mov, extra_matches=(probe_failure,))
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert unprobed.read_bytes() == b"unprobed"
+
+
+def test_파이프라인_처리는_잘못된_출력_접두사를_영상별_오류로_남긴다(tmp_path: Path) -> None:
+    bundle = _bundle_for(tmp_path / "clip.mov")
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path / "output", output_prefix="a/b")
+
+    renderer.render.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.matches[0].output_path is None

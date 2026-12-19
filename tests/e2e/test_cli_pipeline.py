@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from fractions import Fraction
@@ -228,6 +229,69 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
     final_source_stat = synthetic_project.video_path.stat()
     assert final_source_stat.st_size == source_stat.st_size
     assert final_source_stat.st_mtime_ns == source_stat.st_mtime_ns
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "process"])
+def test_처리_CLI는_분석_리포트를_재사용할_때_분석_뒤_추가된_원본을_덮어쓰지_않는다(
+    synthetic_project: SyntheticProject,
+    tmp_path: Path,
+    dry_run: bool,
+) -> None:
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    shutil.copy2(synthetic_project.video_path, video_dir / "clip.mov")
+    analysis_report = tmp_path / "analysis.json"
+    analysis = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "recordersync",
+            "analyze",
+            str(video_dir),
+            "--audio-dir",
+            str(synthetic_project.audio_dir),
+            "--report",
+            str(analysis_report),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert analysis.returncode == 0, analysis.stderr or analysis.stdout
+    # 분석 뒤 clip.mov의 출력 이름과 같은 원본이 원본 폴더에 들어온다.
+    added = video_dir / "clip.mp4"
+    added.write_bytes(b"original added after analysis")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "recordersync",
+            "process",
+            str(video_dir),
+            "--analysis-report",
+            str(analysis_report),
+            "--output-dir",
+            str(video_dir),
+            "--overwrite",
+            *(["--dry-run"] if dry_run else []),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+
+    assert result.returncode == 2, result.stderr or result.stdout
+    match = json.loads(result.stdout)["matches"][0]
+    assert match["status"] == "error"
+    assert match["output"] is None
+    assert match["reason"] == "출력 경로는 원본 영상을 덮어쓸 수 없습니다."
+    assert added.read_bytes() == b"original added after analysis"
+    # process는 기본 리포트를 출력 폴더에 남긴다. 그 외 렌더 결과나 임시 파일은 없어야 한다.
+    remaining = sorted(path.name for path in video_dir.iterdir() if path.name != "recordersync-report.json")
+    assert remaining == ["clip.mov", "clip.mp4"]
 
 
 @pytest.mark.parametrize(
