@@ -271,6 +271,7 @@ class RecorderSyncPipeline:
                 overwrite=options.overwrite,
                 output_prefix=options.output_prefix,
                 output_suffix=options.output_suffix,
+                video_mode=options.video_mode,
             )
             return self.mix_analyzer.recommend(analysis_plan)
         except (ValueError, RuntimeError) as exc:

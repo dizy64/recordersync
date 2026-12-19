@@ -1069,3 +1069,37 @@ def test_파이프라인_처리는_잘못된_출력_접두사를_영상별_오�
     renderer.render.assert_not_called()
     assert report.matches[0].status is MatchStatus.ERROR
     assert report.matches[0].output_path is None
+
+
+def test_파이프라인_자동_mix_분석_계획은_사용자가_지정한_영상_처리_방식을_따른다(tmp_path: Path) -> None:
+    # 복사할 수 있는 영상이어도 사용자가 encode를 지정하면 분석 계획도 렌더와 같은 판정을 가져야 한다.
+    bundle, _ = _copy_bundle()
+    source_levels = AudioLevelMetrics(2, 48_000, -12, 7, -1.1, -1, 5, "float_analysis")
+    source = MixSourceMetrics(source_levels, 0.2, 1_300, 0.8, -18)
+    recommendation = MixRecommendation(
+        camera=source,
+        external=source,
+        policy=MixPolicy(
+            camera_audio_volume=1.0,
+            external_audio_volume=10 ** (-12 / 20),
+            external_highpass_hz=80,
+            audio_level_policy=AudioLevelPolicy(-16, -1, OutputChannelLayout.STEREO, 0.5),
+        ),
+        external_gain_db=-12,
+        reasons=("측정 기반 보수 감쇠",),
+    )
+    mix_analyzer = MagicMock(spec=FFmpegMixAnalyzer)
+    mix_analyzer.recommend.return_value = recommendation
+
+    RecorderSyncPipeline(renderer=MagicMock(spec=FFmpegRenderer), mix_analyzer=mix_analyzer).process(
+        bundle,
+        tmp_path,
+        mode=RenderMode.MIX,
+        mix_profile=MixProfile.AUTO,
+        recommend_mix_only=True,
+        video_mode=VideoMode.ENCODE,
+    )
+
+    analysis_plan = mix_analyzer.recommend.call_args.args[0]
+    assert analysis_plan.video_processing.requested_mode is VideoMode.ENCODE
+    assert analysis_plan.video_processing.method is VideoMethod.ENCODE
