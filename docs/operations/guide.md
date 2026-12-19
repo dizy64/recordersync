@@ -216,6 +216,8 @@ recordersync process /path/to/media \
 
 접두사·접미사에는 경로 구분자를 사용할 수 없다. `--output-dir`를 원본 디렉터리로 지정하면 원본 폴더에 이미 있는 영상은 `--overwrite`여도 교체하지 않고 해당 영상을 오류로 남긴다. 같은 폴더의 `clip.mov`와 `clip.mp4`처럼 stem이 같은 원본, 대소문자만 다른 이름, 분석 리포트를 만든 뒤 추가된 영상이 모두 해당한다. 이전 실행이 원본 폴더에 남긴 출력도 원본 폴더의 영상이므로 분석 리포트를 재사용해 다시 실행해도 교체하지 않는다. 다시 분석하면 그 출력이 새 원본 영상으로도 잡힌다. 다시 만들려면 그 파일을 직접 지우거나 다른 출력 폴더를 지정한다.
 
+같은 배치에서 `clip.mov`와 `clip.m4v`처럼 확장자만 다르거나 대소문자·유니코드 정규화만 다른 이름의 영상은 같은 출력 파일이 되므로, 어느 영상을 남길지 고르지 않고 모두 오류로 남긴다. 대소문자를 구분하는 볼륨에서도 같은 기준으로 거부한다. 원본 이름을 바꾸거나 폴더를 나눠 실행한다. 출력 자리에 같은 이름의 폴더가 있거나 `--output-dir`이나 그 상위 경로가 파일이면 해당 영상만 오류로 남기고 나머지 영상은 계속 처리한다. 녹음 조각이 출력 경로의 실제 파일을 가리키는 링크이면 그 출력도 렌더하지 않는다. `--overwrite` 없이 실행하면 렌더 중 같은 이름으로 생긴 파일도 교체하지 않고 `Output already exists`로 남긴다.
+
 카메라 stereo를 주 음원으로 유지하면서 외부 녹음을 보강하려면 명시적으로 mix를 사용한다. 기본값은 카메라 1.0, 외부 `-12dB` 상당, 외부 HP80이다. 합산 결과를 `-16 LUFS`, 최대 `-1 dBTP`, stereo, `0.5 LU` 허용 오차로 검증한다. 카메라와 외부 입력이 mono이면 추가 gain 없이 dual-mono로 복사하고 stereo이면 그대로 유지한다. 3채널 이상 입력은 자동 downmix하지 않고 오류로 보고한다.
 
 ```bash
@@ -365,6 +367,10 @@ esac
 | libx265도 실패 | JSON error와 FFmpeg stderr, 지원 filter/codec 확인 |
 | `Video stream copy is not possible` | `--video-mode copy`에서 복사 조건을 만족하지 않는 영상. `video_processing.reason_code`를 확인하고 `auto` 또는 `encode`로 다시 실행 |
 | `FFmpeg video stream copy failed` | 원본 스트림을 MP4로 다시 담는 중 실패. FFmpeg stderr를 확인하고 필요하면 `--video-mode encode`를 명시 |
+| `Output path is shared with another video in this batch` | 확장자나 대소문자·유니코드 정규화만 다른 원본이 같은 `<stem>.mp4`가 됨. 원본 이름을 바꾸거나 폴더를 나눠 실행 |
+| `Output path is an existing directory` | 출력 자리에 같은 이름의 폴더가 있음. 폴더를 옮기거나 다른 `--output-dir`을 지정 |
+| `Output directory must be a folder` | `--output-dir`이나 그 상위 경로가 파일 또는 끊어진 링크. 폴더 경로를 지정 |
+| `Output path must not overwrite source recorder audio` | 녹음 조각이 출력 경로의 실제 파일을 가리키는 링크. 녹음 파일을 옮기거나 다른 `--output-dir`을 지정 |
 | `Unsupported analysis input version` | 영상 처리 판정 정보가 없는 이전 분석 리포트. `analyze --report`를 다시 실행 |
 | `--report must not use a video or audio file extension` | 리포트 경로를 `.json`처럼 영상·오디오가 아닌 이름으로 다시 지정 |
 | `Report path must not replace source media` | 리포트 경로가 원본 영상·레코더 오디오와 같은 파일인 링크. 원본과 연결되지 않은 새 경로를 지정 |
