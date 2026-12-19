@@ -1038,16 +1038,22 @@ def test_파이프라인_처리는_다른_폴더에서_원본과_같은_파일�
     assert other.read_bytes() == b"other"
 
 
-def test_파이프라인_처리는_probe에_실패한_원본도_덮어쓰지_않는다(tmp_path: Path) -> None:
-    mov = tmp_path / "clip.mov"
-    unprobed = tmp_path / "clip.mp4"
+def test_파이프라인_처리는_probe에_실패한_원본도_보호_대상에_넣는다(tmp_path: Path) -> None:
+    # 원본 폴더 규칙과 분리하려고 다른 폴더의 출력이 probe 실패 원본과 같은 파일(하드 링크)인 경우를 쓴다.
+    video_dir = tmp_path / "video"
+    output_dir = tmp_path / "output"
+    video_dir.mkdir()
+    output_dir.mkdir()
+    mov = video_dir / "clip.mov"
+    unprobed = video_dir / "broken.mp4"
     mov.write_bytes(b"mov")
     unprobed.write_bytes(b"unprobed")
+    os.link(unprobed, output_dir / "clip.mp4")
     probe_failure = AudioMatch(unprobed, 0, MatchStatus.ERROR, reason="ffprobe failed")
     bundle = _bundle_for(mov, extra_matches=(probe_failure,))
     renderer = MagicMock(spec=FFmpegRenderer)
 
-    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, overwrite=True)
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
 
     renderer.render.assert_not_called()
     assert report.matches[0].status is MatchStatus.ERROR
