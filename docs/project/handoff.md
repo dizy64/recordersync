@@ -76,7 +76,7 @@
 - 출력 해상도·방향·프레임 타임스탬프/VFR은 원본을 유지한다. 기본 `auto`는 호환 원본 영상 스트림을 복사하므로 출력의 코덱·bitrate·color range가 카메라마다 다를 수 있고, 재인코딩 경로의 BT.709 HEVC 10-bit 50Mbps 프로파일은 고정되어 있다.
 - 재인코딩 출력의 primaries·transfer 태그는 FFmpeg 8.0.1과 9.1에서 `-color_primaries bt709`, `-color_trc bt709` 옵션과 달리 원본 값을 따르는 것을 확인했다. 태그가 없는 원본은 `unknown`, BT.601 원본은 `smpte170m`으로 남고, matrix와 range는 BT.709 limited로 변환된다. primaries 자체는 변환하지 않는다. 영상 스트림 복사 도입 전부터 있던 인코딩 경로의 동작이며 FFmpeg 8 미만은 확인 대상이 아니다.
 - 카메라 오디오가 영상보다 늦게 시작하는 원본은 ffprobe가 보고한 오디오와 컨테이너 시작 시각의 차이만큼 외부 녹음을 늦춰 배치한다. 시작 시각을 밝히지 않는 원본은 차이를 0으로 본다. 리포트의 `segments`와 `external_start_seconds`는 카메라 오디오 첫 샘플 기준이며, 이 차이는 분석 `--report`의 `analysis_inputs`에만 남는다.
-- 녹음 범위 검증은 시작 차이를 보정하기 전 구간 길이를 기준으로 한다. 녹음이 영상 끝보다 시작 차이 이내로 먼저 끝나면 실제로는 렌더할 수 있어도 `render segment exceeds recording session duration` 오류로 거부한다. 잘못된 출력은 만들지 않으며 보정 전과 같은 판정이다.
+- 녹음 범위 검증은 시작 차이를 보정하기 전 구간 길이를 기준으로 한다. 녹음이 영상 끝보다 시작 차이 이내로 먼저 끝나면 실제로는 렌더할 수 있어도 `render segment exceeds recording session duration` 오류로 거부한다. 잘못된 출력은 만들지 않으며 보정 전과 같은 판정이다. 이 검증은 렌더 계획에서만 하므로 `analyze`와 `process --dry-run`은 같은 영상을 렌더 대상으로 표시한다.
 - 렌더는 `-movflags +faststart`로 출력 전체를 한 번 더 다시 쓰므로 복사 경로에서도 출력 크기만큼 추가 읽기·쓰기가 생긴다. 외장 디스크의 대용량 배치에서 이 비용을 실측하지 않았다.
 - MP4 muxer는 원본 영상 스트림의 timecode 메타데이터로 tmcd 트랙을 다시 만들 수 있다. 복사와 재인코딩 모두 같으며, 이 트랙이 다른 도구의 병합에 영향을 주는지는 검증하지 않았다.
 - 음량 안전 처리는 전체 replace와 전체 mix를 지원한다. fallback 여러 구간의 loudness 계약과 true-peak limiter/compressor는 지원하지 않는다.

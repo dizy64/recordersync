@@ -163,8 +163,8 @@ def _place_external(segment: RenderSegment, audio_start_seconds: float) -> _Exte
 
 
 def delay_filter(seconds: float) -> str:
-    # atempo처럼 입력을 모아 두는 필터 뒤에서는 adelay가 시각 없는 무음 프레임을 먼저 내보내고, 뒤의
-    # apad·atrim이 이를 대부분 버린다. 샘플 수로 시각을 다시 매겨 요청한 무음 길이를 그대로 유지한다.
+    # adelay가 앞에 내보내는 무음 프레임은 시각이 맞지 않아 뒤의 apad·atrim이 이를 대부분 버린다. 입력이
+    # 디코더든 atempo든 같으므로, 샘플 수로 시각을 다시 매겨 요청한 무음 길이를 그대로 유지한다.
     return f"adelay=delays={format_ffmpeg_number(seconds * 1000)}:all=1,asetpts=N/SR/TB"
 
 
