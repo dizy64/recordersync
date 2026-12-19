@@ -235,7 +235,7 @@ uv run recordersync process ~/Videos/day1 \
 --output-dir DIR              출력 디렉터리(기본: VIDEO_DIR/replace)
 --output-prefix TEXT          출력 파일명 앞에 붙일 문자열(기본: 없음)
 --output-suffix TEXT          출력 파일명 뒤에 붙일 문자열(기본: 없음)
---report PATH                 JSON 리포트 저장 경로
+--report PATH                 JSON 리포트 저장 경로(영상·오디오 확장자와 원본 미디어를 가리키는 경로는 거부)
 --report-language ko|en       리포트 사유 언어(기본: ko)
 --json                        analyze 전체 JSON을 stdout에 출력
 --partial                     기본 부분 구간 분석을 명시적으로 유지(호환 옵션)
