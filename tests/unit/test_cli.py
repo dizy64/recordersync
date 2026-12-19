@@ -1324,6 +1324,34 @@ def test_메인_처리는_터미널_리포트_경로에_결과를_직접_쓴다(
     assert json.loads(b"".join(chunks).decode("utf-8"))["summary"]["total"] == 0
 
 
+def test_메인_처리는_파일_서술자_경로로_준_입력_분석_리포트를_리포트로_덮어쓰지_않는다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    analysis_path = tmp_path / "plan" / "analysis.json"
+    analysis_path.parent.mkdir()
+    analysis_path.write_text("{}", encoding="utf-8")
+    descriptor = os.open(analysis_path, os.O_RDONLY)
+    try:
+        exit_code = main(
+            [
+                "process",
+                str(tmp_path),
+                "--analysis-report",
+                f"/dev/fd/{descriptor}",
+                "--dry-run",
+                "--report",
+                str(analysis_path),
+            ]
+        )
+    finally:
+        os.close(descriptor)
+
+    assert exit_code == 1
+    assert "--analysis-report and --report must use different paths" in capsys.readouterr().err
+    assert analysis_path.read_text(encoding="utf-8") == "{}"
+
+
 def test_메인_분석은_유니코드_정규화만_다른_기본_처리_리포트_경로를_거부한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

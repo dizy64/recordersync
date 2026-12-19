@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -81,6 +82,24 @@ def file_identity(path: Path) -> tuple[int, int] | None:
     return stat.st_dev, stat.st_ino
 
 
+def opened_file_identity(path: Path) -> tuple[int, int] | None:
+    """path를 열어 얻은 서술자의 파일 식별자. 열 수 없으면 경로 stat 식별자를 쓴다.
+
+    macOS의 `/dev/fd/N`은 경로 stat이 실제 파일과 다른 장치 번호를 돌려주지만 연 서술자는 실제 파일을
+    가리킨다. 사용자가 지정해 서술자 경로일 수 있는 리포트 경로에만 쓰고, 폴더 스캔에는 쓰지 않는다.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError:
+        return file_identity(path)
+    try:
+        status = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    return status.st_dev, status.st_ino
+
+
 def is_source_media_file(
     path: Path,
     source_dirs: Iterable[Path],
@@ -94,7 +113,7 @@ def is_source_media_file(
     비교한다. 아직 없는 경로는 교체할 원본이 없으므로 통과한다.
     """
 
-    target = file_identity(path)
+    target = opened_file_identity(path)
     if target is None:
         return False
     if any(file_identity(source) == target for source in source_files):

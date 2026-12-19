@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -11,7 +12,13 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from recordersync.media import FFmpegTools, MediaError, discover_audio_files, discover_video_files
+from recordersync.media import (
+    FFmpegTools,
+    MediaError,
+    discover_audio_files,
+    discover_video_files,
+    is_source_media_file,
+)
 from recordersync.models import AudioChunk, RecordingSession
 
 
@@ -234,3 +241,15 @@ def test_세션_타임라인_생성은_논리_오프셋_보존을_위해_각_청
         timeline = tools.build_session_timeline(session)
 
     assert timeline.features.shape == (6, 20)
+
+
+def test_원본_판정은_원본을_연_파일_서술자_경로도_같은_파일로_본다(tmp_path: Path) -> None:
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    video = video_dir / "clip.mov"
+    video.write_bytes(b"source video")
+    descriptor = os.open(video, os.O_RDONLY)
+    try:
+        assert is_source_media_file(Path(f"/dev/fd/{descriptor}"), (video_dir,))
+    finally:
+        os.close(descriptor)

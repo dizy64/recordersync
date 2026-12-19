@@ -14,7 +14,7 @@ from recordersync import __version__
 from recordersync.analysis_plan import load_analysis_report, write_analysis_report
 from recordersync.audio_levels import AudioLevelPolicy, OutputChannelLayout
 from recordersync.matching import MatchOptions
-from recordersync.media import SUPPORTED_MEDIA_EXTENSIONS, file_identity, is_source_media_file
+from recordersync.media import SUPPORTED_MEDIA_EXTENSIONS, is_source_media_file, opened_file_identity
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, MatchStatus
 from recordersync.pipeline import (
@@ -500,8 +500,8 @@ def _same_file(first: Path, second: Path) -> bool:
 
     if first.resolve() == second.resolve():
         return True
-    first_id = file_identity(first)
-    return first_id is not None and first_id == file_identity(second)
+    first_id = opened_file_identity(first)
+    return first_id is not None and first_id == opened_file_identity(second)
 
 
 PROCESS_REPORT_NAME = "recordersync-report.json"
