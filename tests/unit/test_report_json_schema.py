@@ -1,4 +1,4 @@
-"""REPORT_VERSION 4 JSON Schema 계약."""
+"""REPORT_VERSION 5 JSON Schema 계약."""
 
 from __future__ import annotations
 
@@ -33,8 +33,9 @@ from recordersync.video_processing import (
     VideoProcessingDecision,
 )
 
-SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v4.schema.json"
-PREVIOUS_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v3.schema.json"
+SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v5.schema.json"
+PREVIOUS_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v4.schema.json"
+V3_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v3.schema.json"
 LEGACY_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v2.schema.json"
 REPORT_DOCUMENT_PATH = Path(__file__).parents[2] / "docs" / "reference" / "report-schema.md"
 
@@ -44,14 +45,19 @@ def schema() -> dict[str, object]:
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
-def test_리포트_버전은_영상_처리_계약을_v4로_분리하고_이전_스키마를_보존한다() -> None:
+def test_리포트_버전은_카메라_오디오_시작_시각을_v5로_분리하고_이전_스키마를_보존한다() -> None:
     previous_schema = json.loads(PREVIOUS_SCHEMA_PATH.read_text(encoding="utf-8"))
+    v3_schema = json.loads(V3_SCHEMA_PATH.read_text(encoding="utf-8"))
     legacy_schema = json.loads(LEGACY_SCHEMA_PATH.read_text(encoding="utf-8"))
+    previous_video = previous_schema["$defs"]["analysisVideo"]["allOf"][1]
 
-    assert REPORT_VERSION == 4
-    assert previous_schema["properties"]["version"]["const"] == 3
-    assert "video_processing" not in previous_schema["$defs"]["reportMatch"]["properties"]
-    assert previous_schema["$defs"]["analysisInputs"]["properties"]["version"]["const"] == 2
+    assert REPORT_VERSION == 5
+    assert previous_schema["properties"]["version"]["const"] == 4
+    assert previous_schema["$defs"]["analysisInputs"]["properties"]["version"]["const"] == 3
+    assert "audio_start_seconds" not in previous_video["properties"]
+    assert v3_schema["properties"]["version"]["const"] == 3
+    assert "video_processing" not in v3_schema["$defs"]["reportMatch"]["properties"]
+    assert v3_schema["$defs"]["analysisInputs"]["properties"]["version"]["const"] == 2
     assert legacy_schema["properties"]["version"]["const"] == 2
     assert "mix_recommendation" not in legacy_schema["$defs"]["reportMatch"]["properties"]
 
@@ -264,6 +270,26 @@ def test_리포트_스키마는_재사용_입력의_알_수_없는_필드를_거
     chunk["unexpected"] = True
 
     with pytest.raises(ValidationError, match="not allowed"):
+        Draft202012Validator(schema).validate(payload)
+
+
+@pytest.mark.parametrize("audio_start_seconds", [None, -0.1, "0.5"])
+def test_리포트_스키마는_재사용_영상의_잘못된_카메라_오디오_시작_시각을_거부한다(
+    tmp_path: Path,
+    schema: dict[str, object],
+    bundle: AnalysisBundle,
+    audio_start_seconds: object,
+) -> None:
+    report_path = tmp_path / "analysis.json"
+    write_analysis_report(bundle.report(), bundle, report_path)
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    video = payload["analysis_inputs"]["videos"][0]
+    if audio_start_seconds is None:
+        del video["audio_start_seconds"]
+    else:
+        video["audio_start_seconds"] = audio_start_seconds
+
+    with pytest.raises(ValidationError):
         Draft202012Validator(schema).validate(payload)
 
 

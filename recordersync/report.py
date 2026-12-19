@@ -25,7 +25,7 @@ from recordersync.video_processing import (
     copy_unavailable_message,
 )
 
-REPORT_VERSION = 4
+REPORT_VERSION = 5
 
 
 class ReportLanguage(StrEnum):
