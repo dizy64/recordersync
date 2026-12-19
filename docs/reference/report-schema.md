@@ -44,7 +44,7 @@ PY
 
 ## analysis_inputs
 
-`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `4`다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 0도가 아니거나 해석할 수 없는 rotate 태그가 있는지를 나타낸다. v4는 카메라 오디오 첫 샘플이 입력 컨테이너 시작보다 늦은 초인 `audio_start_seconds`를 필수로 추가했다. 오디오가 없거나 시작 시각을 알 수 없는 원본은 0이다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
+`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `4`다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 0도가 아니거나 해석할 수 없는 rotate 태그가 있는지를 나타낸다. v4는 카메라 오디오 첫 샘플이 입력 컨테이너 시작보다 늦은 초인 `audio_start_seconds`를 필수로 추가했다. 오디오가 없거나 시작 시각을 알 수 없는 원본은 0이며, 영상 길이 이상인 값은 잘못된 메타데이터로 거부한다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
 
 입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 지문은 path·size·mtime만 확인하고 probe 메타데이터와 매칭 결과는 다시 계산하지 않으므로, 분석 리포트는 사용자가 직접 만든 신뢰 입력으로 다룬다. 계획 버전 3 이하로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터나 카메라 오디오 시작 시각이 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 경로로 지정할 수도 없다.
 
@@ -78,13 +78,13 @@ PY
 | `reason` | string/null | 선택한 언어의 승인 거부·오류 설명 |
 | `output` | string/null | 성공한 결과 또는 dry-run 예상 경로 |
 | `recommended_mode` | string/null | 권장 렌더 모드: `replace`, `fallback`, 또는 처리 보류 null |
-
-`external_start_seconds`와 `segments`의 영상 시각은 카메라 오디오 첫 샘플을 0초로 둔 매칭 시각이다. 카메라 오디오가 입력 컨테이너 시작보다 늦게 시작하면 렌더는 그 차이인 `audio_start_seconds`만큼 외부 녹음을 늦춰 배치한다. 이 차이는 분석 `--report`의 `analysis_inputs`에만 기록한다.
 | `recommendation_reason` | string | 선택한 언어의 추천 또는 처리 보류 사유 |
 | `recommended_options` | object | 보수적인 권장 실행에 필요한 추가 CLI 옵션. 현재 `min_partial_seconds` 가능 |
 | `audio_levels` | object/생략 | 음량 안전 모드의 정책, 입력 측정, static gain 판정, 최종 AAC 검증 |
 | `mix_recommendation` | object/생략 | auto mix의 두 원본 측정값, 추천 component 정책, 추천·적용·오류 상태 |
 | `video_processing` | object/생략 | process에서 렌더 대상인 영상의 요청 영상 모드, 실제 처리 방식, 사유 |
+
+`external_start_seconds`와 `segments`의 영상 시각은 카메라 오디오 첫 샘플을 0초로 둔 매칭 시각이다. 카메라 오디오가 입력 컨테이너 시작보다 늦게 시작하면 렌더는 그 차이인 `audio_start_seconds`만큼 외부 녹음을 늦춰 배치한다. 이 차이는 분석 `--report`의 `analysis_inputs`에만 기록한다.
 
 `matched`와 `partial` 분석 결과는 `output`이 null일 수 있다. 부분 일치의 실제 위치와 구간별 drift는 최상위 호환 필드가 아니라 항상 `segments`를 사용한다. `process --mode fallback --dry-run`은 렌더하지 않아도 부분 일치에 예상 output을 넣는다. `error`의 duration은 probe 단계 실패 시 0일 수 있다. v1 소비자는 새 상태를 알 수 없으므로 v2를 명시적으로 지원해야 한다.
 
