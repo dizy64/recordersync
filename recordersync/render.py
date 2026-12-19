@@ -304,9 +304,11 @@ def _existing_identities(paths: Iterable[Path]) -> frozenset[tuple[int, int]]:
 def output_location_reason(output_path: Path) -> str | None:
     """렌더 결과를 output_path로 옮길 수 없는 위치이면 사유를, 아니면 None을 돌려준다.
 
-    출력 자리의 폴더는 원자 이동이 `IsADirectoryError`로, 파일인 출력 폴더나 그 상위 경로는 폴더 생성이
-    `FileExistsError`·`NotADirectoryError`로 실패해 배치 전체를 멈출 수 있으므로 렌더 전에 영상별 오류로 바꾼다.
-    출력 자리의 심볼릭 링크는 링크 자리만 교체되므로 허용한다. 권한 오류처럼 판정할 수 없는 경우는 렌더에 맡긴다.
+    출력 자리의 폴더는 렌더를 마친 뒤 원자 이동이 `IsADirectoryError`로, 파일인 상위 경로는 폴더 생성이
+    `NotADirectoryError`로 실패해 배치 전체를 멈춘다. 출력 폴더 자체가 파일이면 원인을 알기 어려운
+    `[Errno 17] File exists` 오류가 된다. 그래서 렌더 전에 사유가 분명한 영상별 오류로 바꾼다. 출력 자리의
+    심볼릭 링크는 링크 자리만 교체되므로 허용한다. 권한 부족이나 링크 순환(`ELOOP`)은 여기서 판정하지 않으며,
+    폴더 생성 단계에서 생기면 배치를 멈추는 오류가 된다.
     """
 
     try:
