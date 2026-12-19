@@ -349,7 +349,10 @@ def _recommended_process_command(
         return None
 
     command = ["recordersync", "process", str(args.video_dir)]
+    # `/dev/null`·FIFO·터미널에 쓴 분석 리포트는 다시 읽을 수 없으므로 재분석 명령을 추천한다.
     reusable_report: Path | None = args.report
+    if reusable_report is not None and is_special_file(reusable_report):
+        reusable_report = None
     if reusable_report is not None:
         # 리포트는 링크 대상이 아니라 링크 자리에 쓰이므로 마지막 이름은 따라가지 않는다.
         command.extend(("--analysis-report", str(reusable_report.parent.resolve() / reusable_report.name)))

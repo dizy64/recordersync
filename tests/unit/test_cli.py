@@ -1352,6 +1352,30 @@ def test_메인_처리는_파일_서술자_경로로_준_입력_분석_리포트
     assert analysis_path.read_text(encoding="utf-8") == "{}"
 
 
+def test_메인_분석은_특수_파일_리포트이면_재사용_대신_재분석_명령을_추천한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, video, _ = _source_media(tmp_path)
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), (AudioMatch(video, 5, MatchStatus.MATCHED),))
+
+    with (
+        patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+        patch("recordersync.cli.write_analysis_report"),
+    ):
+        exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", os.devnull, "--json"])
+
+    assert exit_code == 0
+    assert json.loads(capsys.readouterr().out)["recommended_command"] == [
+        "recordersync",
+        "process",
+        str(video_dir),
+        "--audio-dir",
+        str(audio_dir),
+    ]
+
+
 def test_메인_분석은_유니코드_정규화만_다른_기본_처리_리포트_경로를_거부한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
