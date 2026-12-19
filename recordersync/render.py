@@ -1017,7 +1017,8 @@ class FFmpegRenderer:
             dict.fromkeys(chunk.path for segment in plan.resolved_segments for chunk in segment.session.chunks),
         )
         _raise_for_output_target(plan.output_path, sources)
-        if plan.output_path.exists() and not plan.overwrite:
+        # 끊어진 링크도 공개 단계에서 기존 출력으로 거부되므로 렌더 전에 같은 기준으로 확인한다.
+        if os.path.lexists(plan.output_path) and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
         plan.output_path.parent.mkdir(parents=True, exist_ok=True)
         temp_output = plan.output_path.with_name(f".{plan.output_path.stem}.{uuid4().hex}.tmp{plan.output_path.suffix}")

@@ -1182,6 +1182,23 @@ def test_렌더러는_덮어쓰기_공개에_실패하면_영상별_렌더_오�
     assert list(tmp_path.iterdir()) == []
 
 
+def test_렌더러는_덮어쓰기_없이_출력_자리의_끊어진_링크를_렌더_전에_거부한다(tmp_path: Path) -> None:
+    # 끊어진 링크는 exists()가 거짓이지만 공개 단계에서 기존 출력으로 거부되므로 렌더 시간을 쓰기 전에 막는다.
+    output = tmp_path / "clip.mp4"
+    output.symlink_to(tmp_path / "missing.mp4")
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(FileExistsError, match="Output already exists"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert output.is_symlink()
+
+
 def test_렌더러는_레코더_오디오와_같은_파일인_출력을_교체하지_않는다(tmp_path: Path) -> None:
     # 오디오 폴더의 녹음 파일이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라진다.
     output = tmp_path / "out" / "clip.mp4"
