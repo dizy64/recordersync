@@ -122,7 +122,12 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="출력 디렉터리(기본: VIDEO_DIR/replace)",
     )
-    input_output.add_argument("--report", type=Path, default=None, help="JSON 리포트 저장 경로")
+    input_output.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        help="JSON 리포트 저장 경로(영상·오디오 확장자와 원본 미디어를 가리키는 경로는 거부)",
+    )
     input_output.add_argument(
         "--report-language",
         choices=[language.value for language in ReportLanguage],
@@ -493,22 +498,6 @@ def _same_file(first: Path, second: Path) -> bool:
     return first_id is not None and first_id == file_identity(second)
 
 
-def _validate_report_option(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """리포트가 원본 미디어나 입력 분석 리포트를 교체할 수 있는 경로를 분석 전에 거부한다.
-
-    리포트는 JSON이므로 영상·오디오 확장자를 쓸 이유가 없다. 확장자로 거부하면 원본 폴더의 미디어,
-    대소문자만 다른 경로, 이번 실행에서 매칭하지 않은 미디어를 파일 시스템과 무관하게 함께 막는다.
-    """
-
-    if args.report is None:
-        return
-    if args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
-        parser.error("--report must not use a video or audio file extension")
-    analysis_report = getattr(args, "analysis_report", None)
-    if analysis_report is not None and _same_file(analysis_report, args.report):
-        parser.error("--analysis-report and --report must use different paths")
-
-
 def _report_path(args: argparse.Namespace, output_dir: Path) -> Path | None:
     report: Path | None = args.report
     if report is None and args.command == "process" and not args.dry_run:
@@ -516,10 +505,40 @@ def _report_path(args: argparse.Namespace, output_dir: Path) -> Path | None:
     return report
 
 
-def _ensure_report_keeps_sources(report_path: Path | None, source_dirs: Iterable[Path]) -> None:
+def _validate_report_option(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    report_path: Path | None,
+) -> None:
+    """리포트가 원본 미디어나 입력 분석 리포트를 교체하거나 긴 작업 뒤에 쓰기 실패할 경로를 분석 전에 거부한다.
+
+    리포트는 JSON이므로 영상·오디오 확장자를 쓸 이유가 없다. 확장자로 거부하면 원본 폴더의 미디어,
+    대소문자만 다른 경로, 이번 실행에서 매칭하지 않은 미디어를 파일 시스템과 무관하게 함께 막는다.
+    """
+
+    if report_path is None:
+        return
+    if args.report is not None:
+        if args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
+            parser.error("--report must not use a video or audio file extension")
+        if args.report.is_dir() or (args.report.parent.exists() and not args.report.parent.is_dir()):
+            parser.error("--report must be a file path")
+    analysis_report = getattr(args, "analysis_report", None)
+    if analysis_report is None or not _same_file(analysis_report, report_path):
+        return
+    if args.report is None:
+        parser.error("--analysis-report must not be the default process report path; pass a different --report")
+    parser.error("--analysis-report and --report must use different paths")
+
+
+def _ensure_report_keeps_sources(
+    report_path: Path | None,
+    source_dirs: Iterable[Path],
+    source_files: Iterable[Path] = (),
+) -> None:
     """미디어 확장자가 아닌 링크로 원본 미디어를 가리키는 리포트 경로를 분석·렌더 전에 거부한다."""
 
-    if report_path is not None and is_source_media_file(report_path, source_dirs):
+    if report_path is not None and is_source_media_file(report_path, source_dirs, source_files):
         raise ValueError(REPORT_SOURCE_OVERWRITE_REASON)
 
 
@@ -620,9 +639,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     render_mode = RenderMode(args.mode) if args.command == "process" else RenderMode.REPLACE
     mix_profile = MixProfile(args.mix_profile) if args.command == "process" else MixProfile.CONSERVATIVE
     _validate_process_options(parser, args, render_mode)
-    _validate_report_option(parser, args)
-    audio_level_policy = _audio_level_policy(parser, args)
     report_path = _report_path(args, output_dir)
+    _validate_report_option(parser, args, report_path)
+    audio_level_policy = _audio_level_policy(parser, args)
 
     try:
         _ensure_report_keeps_sources(report_path, (args.video_dir, audio_dir))
@@ -632,8 +651,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             audio_dir=audio_dir,
             output_dir=output_dir,
         )
-        # 재사용 분석 리포트의 오디오는 VIDEO_DIR 밖에 있을 수 있으므로 실제 원본 폴더로 다시 확인한다.
-        _ensure_report_keeps_sources(report_path, (path.parent for path in bundle.source_paths()))
+        # 재사용 분석 리포트의 오디오는 VIDEO_DIR 밖에 있고 미디어 확장자가 없는 실제 경로일 수 있으므로
+        # 기록된 원본 파일 자체와 그 폴더로 다시 확인한다.
+        source_paths = bundle.source_paths()
+        _ensure_report_keeps_sources(report_path, (path.parent for path in source_paths), source_paths)
         if args.command == "analyze":
             report = bundle.report()
             report = replace(
