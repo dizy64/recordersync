@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import stat
 import tempfile
@@ -146,25 +147,49 @@ _RECOMMENDATION_REASONS = {
 }
 
 
-def _is_special_file(path: Path) -> bool:
+def _is_direct_write_mode(mode: int) -> bool:
+    return stat.S_ISCHR(mode) or stat.S_ISFIFO(mode)
+
+
+def is_direct_write_target(path: Path) -> bool:
+    """원자 교체 대신 직접 쓰는 문자 장치(`/dev/null` 등)·FIFO인지 확인한다."""
+
     try:
-        mode = path.stat().st_mode
+        return _is_direct_write_mode(path.stat().st_mode)
     except OSError:
         return False
-    return not stat.S_ISREG(mode) and not stat.S_ISDIR(mode)
+
+
+def _open_direct_write_target(path: Path) -> int | None:
+    """path가 문자 장치·FIFO이면 쓰기용 서술자를 돌려준다.
+
+    판정은 경로의 stat이 아니라 실제로 연 대상으로 한다. 확인 뒤 경로가 원본을 가리키도록 바뀌어도 일반
+    파일을 제자리에서 쓰지 않기 위해서다. 생성·자르기 플래그 없이 열므로 일반 파일이면 내용이 바뀌지 않는다.
+    블록 장치는 미디어 저장 장치일 수 있으므로 직접 쓰지 않는다.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY)
+    except OSError:
+        return None
+    if _is_direct_write_mode(os.fstat(descriptor).st_mode):
+        return descriptor
+    os.close(descriptor)
+    return None
 
 
 def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
     """JSON을 같은 폴더의 임시 파일에 쓴 뒤 원자 교체한다.
 
     대상 파일을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않고,
-    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. `/dev/null`·FIFO 같은 특수 파일만
+    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. `/dev/null` 같은 문자 장치와 FIFO만
     교체할 수 없고 미디어의 하드 링크일 수도 없으므로 직접 쓴다. 일반 파일은 폴더에 쓸 수 없어도 제자리에서
     쓰지 않는다. macOS의 `/dev/fd/N`처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
     """
 
-    if _is_special_file(path):
-        with path.open("w", encoding="utf-8") as stream:
+    descriptor = _open_direct_write_target(path)
+    if descriptor is not None:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
         return

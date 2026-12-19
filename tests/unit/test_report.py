@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -32,6 +34,7 @@ from recordersync.report import (
     format_audio_level_summary,
     format_mix_recommendation_summary,
     format_video_processing_summary,
+    write_json_atomic,
 )
 from recordersync.video_processing import (
     VideoDecisionReason,
@@ -96,6 +99,56 @@ def test_처리_리포트는_쓸_수_없는_폴더의_기존_파일을_제자리
 
 def test_처리_리포트는_원자_교체할_수_없는_특수_파일에_직접_쓴다() -> None:
     MatchReport(sessions=(), matches=()).write(Path(os.devnull))
+
+
+def test_처리_리포트는_FIFO를_교체하지_않고_직접_쓴다(tmp_path: Path) -> None:
+    fifo = tmp_path / "report.fifo"
+    os.mkfifo(fifo)
+    received: list[str] = []
+    reader = threading.Thread(target=lambda: received.append(fifo.read_text(encoding="utf-8")), daemon=True)
+    reader.start()
+
+    MatchReport(sessions=(), matches=()).write(fifo)
+    reader.join(timeout=5)
+
+    assert json.loads(received[0])["summary"]["total"] == 0
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+
+
+def test_처리_리포트는_특수_파일_확인_뒤_일반_파일로_바뀐_경로를_제자리에서_쓰지_않는다(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 확인 시점에는 특수 파일이던 경로가 쓰기 직전에 원본의 링크로 바뀐 경쟁 상황을 재현한다.
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"source audio")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(source)
+    real_stat = Path.stat
+
+    def stat_seen_before_swap(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        result = real_stat(path, follow_symlinks=follow_symlinks)
+        if path == report_path:
+            return os.stat_result((stat.S_IFCHR | 0o666, *tuple(result)[1:]))
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_seen_before_swap)
+
+    MatchReport(sessions=(), matches=()).write(report_path)
+
+    assert source.read_bytes() == b"source audio"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+
+
+def test_리포트_쓰기는_직렬화에_실패해도_기존_리포트를_보존하고_임시_파일을_지운다(tmp_path: Path) -> None:
+    report_path = tmp_path / "report.json"
+    report_path.write_text("previous", encoding="utf-8")
+
+    with pytest.raises(TypeError):
+        write_json_atomic(report_path, {"value": object()})
+
+    assert report_path.read_text(encoding="utf-8") == "previous"
+    assert [path.name for path in tmp_path.iterdir()] == ["report.json"]
 
 
 def test_매칭_리포트는_세션과_매칭과_요약을_직렬화한다() -> None:
