@@ -1324,6 +1324,29 @@ def test_메인_처리는_터미널_리포트_경로에_결과를_직접_쓴다(
     assert json.loads(b"".join(chunks).decode("utf-8"))["summary"]["total"] == 0
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 폴더 쓰기 권한 제한을 받지 않는다")
+def test_메인_처리는_쓸_수_없는_출력_폴더의_기본_리포트_경로를_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    output_dir.chmod(0o555)
+    pipeline = MagicMock()
+    try:
+        with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+            exit_code = main(
+                ["process", str(video_dir), "--audio-dir", str(audio_dir), "--output-dir", str(output_dir)]
+            )
+    finally:
+        output_dir.chmod(0o755)
+
+    assert exit_code == 1
+    assert "default process report path must be in a writable folder" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+
+
 def test_메인_처리는_파일_서술자_경로로_준_입력_분석_리포트를_리포트로_덮어쓰지_않는다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
