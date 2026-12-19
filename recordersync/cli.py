@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -539,6 +540,12 @@ def _validate_report_option(
         if args.report is None:
             parser.error("default process report path must be a file path; pass a different --report")
         parser.error("--report must be a file path")
+    # 기존 일반 파일은 원자 교체에 폴더 쓰기 권한이 필요하다. 제자리 쓰기로 대신하지 않는 이유는
+    # macOS의 /dev/fd/N처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
+    if report_path.is_file() and not os.access(report_path.parent, os.W_OK):
+        if args.report is None:
+            parser.error("default process report path must be in a writable folder; pass a different --report")
+        parser.error("--report must be in a writable folder")
     # 분석 리포트를 이 위치에 두면 추천 process 명령의 기본 리포트가 그 입력을 덮어쓰게 되어 실행이 거부된다.
     if args.command == "analyze" and _same_file(report_path, output_dir / PROCESS_REPORT_NAME):
         parser.error("analyze --report must not be the default process report path")

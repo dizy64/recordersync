@@ -1142,6 +1142,65 @@ def test_메인_분석은_기본_처리_리포트_경로에_분석_리포트를_
     pipeline.analyze.assert_not_called()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 폴더 쓰기 권한 제한을 받지 않는다")
+def test_메인은_쓸_수_없는_폴더의_기존_리포트를_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    report_path = folder / "report.json"
+    report_path.write_text("previous", encoding="utf-8")
+    folder.chmod(0o555)
+    pipeline = MagicMock()
+    try:
+        with (
+            patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", str(report_path)])
+    finally:
+        folder.chmod(0o755)
+
+    assert exit_info.value.code == 2
+    assert "--report must be in a writable folder" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+    assert report_path.read_text(encoding="utf-8") == "previous"
+
+
+def test_메인은_파일_서술자_경로로_연_원본을_리포트로_쓰지_않는다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, video, _ = _source_media(tmp_path)
+    descriptor = os.open(video, os.O_RDWR)
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), ())
+    try:
+        with (
+            patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            main(
+                [
+                    "process",
+                    str(video_dir),
+                    "--audio-dir",
+                    str(audio_dir),
+                    "--dry-run",
+                    "--report",
+                    f"/dev/fd/{descriptor}",
+                ]
+            )
+    finally:
+        os.close(descriptor)
+
+    assert exit_info.value.code == 2
+    assert "--report must be in a writable folder" in capsys.readouterr().err
+    assert video.read_bytes() == b"source video"
+
+
 def test_메인_처리는_특수_파일_리포트_경로에_결과를_쓰고_JSON을_출력한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

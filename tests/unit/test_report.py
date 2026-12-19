@@ -78,18 +78,19 @@ def test_처리_리포트는_심볼릭_링크가_가리키는_파일을_바꾸�
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root는 폴더 쓰기 권한 제한을 받지 않는다")
-def test_처리_리포트는_쓸_수_없는_폴더의_기존_리포트를_직접_갱신한다(tmp_path: Path) -> None:
+def test_처리_리포트는_쓸_수_없는_폴더의_기존_파일을_제자리에서_바꾸지_않는다(tmp_path: Path) -> None:
     folder = tmp_path / "locked"
     folder.mkdir()
     report_path = folder / "report.json"
     report_path.write_text("previous", encoding="utf-8")
     folder.chmod(0o555)
     try:
-        MatchReport(sessions=(), matches=()).write(report_path)
+        with pytest.raises(PermissionError):
+            MatchReport(sessions=(), matches=()).write(report_path)
     finally:
         folder.chmod(0o755)
 
-    assert json.loads(report_path.read_text(encoding="utf-8"))["summary"]["total"] == 0
+    assert report_path.read_text(encoding="utf-8") == "previous"
     assert [path.name for path in folder.iterdir()] == ["report.json"]
 
 
