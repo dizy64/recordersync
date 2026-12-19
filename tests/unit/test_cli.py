@@ -1233,6 +1233,7 @@ def _block_device() -> Path | None:
     return None
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="거부 로직이 회귀하면 root에서 실제 장치에 쓸 수 있다")
 def test_메인은_블록_장치_리포트_경로를_분석_전에_거부한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1399,6 +1400,36 @@ def test_메인_분석은_특수_파일_리포트이면_재사용_대신_재분�
         "--audio-dir",
         str(audio_dir),
     ]
+
+
+def test_메인_처리는_경로_stat의_장치_번호가_다른_입력_분석_리포트_링크도_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # macOS의 `/dev/fd/N`처럼 경로 stat이 실제 파일과 다른 장치 번호를 돌려주는 경우를 재현한다.
+    analysis_path = tmp_path / "analysis.json"
+    analysis_path.write_text("{}", encoding="utf-8")
+    report_path = tmp_path / "reports" / "report.json"
+    report_path.parent.mkdir()
+    report_path.hardlink_to(analysis_path)
+    real_stat = Path.stat
+
+    def stat_with_other_device(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        result = real_stat(path, follow_symlinks=follow_symlinks)
+        if path == report_path:
+            fields = list(result)
+            fields[stat.ST_DEV] += 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_with_other_device)
+
+    exit_code = main(["process", str(tmp_path), "--analysis-report", str(analysis_path), "--report", str(report_path)])
+
+    assert exit_code == 1
+    assert "--analysis-report and --report must use different paths" in capsys.readouterr().err
+    assert analysis_path.read_text(encoding="utf-8") == "{}"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="소켓을 /dev/fd 경로로 다시 열 수 있는 macOS 동작이다")

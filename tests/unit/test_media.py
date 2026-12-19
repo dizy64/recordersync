@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -254,6 +255,32 @@ def test_원본_판정은_원본을_연_파일_서술자_경로도_같은_파일
         assert is_source_media_file(Path(f"/dev/fd/{descriptor}"), (video_dir,))
     finally:
         os.close(descriptor)
+
+
+def test_원본_판정은_경로_stat의_장치_번호가_달라도_연_파일로_같은_파일을_찾는다(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # macOS의 `/dev/fd/N`처럼 경로 stat이 실제 파일과 다른 장치 번호를 돌려주는 경우를 재현한다.
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    video = video_dir / "clip.mov"
+    video.write_bytes(b"source video")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(video)
+    real_stat = Path.stat
+
+    def stat_with_other_device(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        result = real_stat(path, follow_symlinks=follow_symlinks)
+        if path == report_path:
+            fields = list(result)
+            fields[stat.ST_DEV] += 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_with_other_device)
+
+    assert is_source_media_file(report_path, (video_dir,))
 
 
 def test_열린_파일_식별자는_FIFO를_열지_않는다(tmp_path: Path) -> None:
