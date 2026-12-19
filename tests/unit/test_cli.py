@@ -864,6 +864,30 @@ def _source_media(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     return video_dir, audio_dir, video, audio
 
 
+def test_메인_분석은_심볼릭_링크_리포트를_링크_경로로_재사용하도록_추천한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, _, video, _ = _source_media(tmp_path)
+    previous = tmp_path / "archive" / "previous.json"
+    previous.parent.mkdir()
+    previous.write_text("{}", encoding="utf-8")
+    report_path = tmp_path / "latest.json"
+    report_path.symlink_to(previous)
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), (AudioMatch(video, 5, MatchStatus.MATCHED),))
+
+    with (
+        patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+        patch("recordersync.cli.write_analysis_report"),
+    ):
+        exit_code = main(["analyze", str(video_dir), "--report", str(report_path), "--json"])
+
+    assert exit_code == 0
+    command = json.loads(capsys.readouterr().out)["recommended_command"]
+    assert command[command.index("--analysis-report") + 1] == str(report_path.parent.resolve() / report_path.name)
+
+
 @pytest.mark.parametrize(
     ("command", "target"),
     [

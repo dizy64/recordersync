@@ -349,7 +349,8 @@ def _recommended_process_command(
 
     command = ["recordersync", "process", str(args.video_dir)]
     if args.report is not None:
-        command.extend(("--analysis-report", str(args.report.resolve())))
+        # 리포트는 링크 대상이 아니라 링크 자리에 쓰이므로 마지막 이름은 따라가지 않는다.
+        command.extend(("--analysis-report", str(args.report.parent.resolve() / args.report.name)))
     elif args.audio_dir is not None:
         command.extend(("--audio-dir", str(args.audio_dir)))
     if args.output_dir is not None:
