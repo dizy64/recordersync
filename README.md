@@ -155,6 +155,30 @@ uv run recordersync process ~/Videos/day1 \
 
 fallback의 기본 카메라/외부 음량은 각각 1.0이며 경계를 기본 50ms crossfade로 연결합니다. `--camera-audio-volume`과 `--external-audio-volume`으로 비율을 바꿀 수 있습니다. 후보가 애매하거나 최소 길이보다 짧은 구간은 외부 오디오를 사용하지 않습니다.
 
+#### 영상 처리 방식
+
+오디오만 바꾸는 작업이므로 기본 `--video-mode auto`는 호환되는 원본 영상 스트림을 재인코딩 없이 복사합니다. 화질 손실과 인코딩 시간이 없고 영상 bitrate는 원본과 같습니다. 다음 조건을 모두 만족할 때만 복사하고, 하나라도 어긋나면 기존처럼 HEVC 10-bit로 재인코딩합니다.
+
+- 원본 컨테이너가 MOV 또는 MP4
+- 영상 코덱이 `hvc1` 태그의 HEVC 또는 `avc1` 태그의 H.264
+- 화면 회전 메타데이터가 없음
+- HDR(HLG, PQ) 전달 특성이 아님
+- 색 기준(primaries)과 matrix가 BT.709이거나 지정되지 않음
+
+| 옵션 | 동작 |
+|---|---|
+| `--video-mode auto` 또는 생략 | 호환되면 원본 복사, 아니면 HEVC 10-bit 50Mbps 재인코딩 |
+| `--video-mode copy` | 원본 복사만 허용. 복사할 수 없는 영상은 `error`로 기록하고 출력하지 않음 |
+| `--video-mode encode` | 항상 HEVC 10-bit 50Mbps BT.709 SDR로 재인코딩 |
+
+복사는 원본의 해상도, 프레임 타임스탬프, 색 범위(full/limited)를 그대로 유지합니다. 서로 다른 카메라 출력의 코덱, 10-bit 화소 형식, BT.709 limited range를 맞추려면 `--video-mode encode`를 지정합니다. 해상도와 프레임 레이트는 어느 모드에서도 바꾸지 않습니다. 복사 중 FFmpeg가 실패하면 재인코딩으로 다시 시도하지 않고 해당 영상을 `error`로 기록합니다. 영상별 판정은 stderr의 `[영상 처리]` 요약과 JSON의 `video_processing`에 남습니다.
+
+```bash
+uv run recordersync process ~/Videos/day1 \
+  --audio-dir ~/Recordings/day1 \
+  --video-mode encode
+```
+
 ### 5. 결과 확인
 
 기본 출력 위치는 `VIDEO_DIR/replace`이고 기본 리포트는 그 안의 `recordersync-report.json`입니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며 출력 경로를 원본 MP4와 같게 지정하면 항상 거부합니다.
@@ -184,7 +208,7 @@ uv run recordersync process ~/Videos/day1 \
 5. confidence 0.75 이상이고 차순위 peak와 0.05 이상 차이 나는 결과만 승인합니다.
 6. 전체 매칭이 실패한 영상은 기본적으로 5초 창을 검증하고 연속된 창을 구간으로 묶습니다. 중간 단절이나 다른 녹음 세션 재시작은 별도 구간으로 유지합니다.
 7. 전체 일치는 `replace`, 안전 기준을 추가로 통과한 부분 일치는 `fallback`을 추천합니다. 추천은 안내일 뿐 처리 모드를 자동으로 선택하거나 영상을 생성하지 않습니다.
-8. 승인된 영상은 원본 표시 해상도, 가로·세로 방향, 프레임 타임스탬프를 유지한 HEVC 10-bit/AAC MP4로 출력합니다. 스마트폰 회전 메타데이터와 VFR도 보존합니다.
+8. 승인된 영상은 AAC MP4로 출력합니다. 호환되는 원본 영상 스트림은 재인코딩 없이 복사하고, 그 외에는 원본 표시 해상도, 가로·세로 방향, 프레임 타임스탬프를 유지한 HEVC 10-bit로 인코딩합니다. 스마트폰 회전 메타데이터는 인코딩 시 화면 방향으로 적용하며 VFR도 보존합니다.
 
 기본 출력 이름은 `replace/<원본명>.mp4`입니다. 접두사·접미사가 필요할 때만 `--output-prefix`와 `--output-suffix`를 지정합니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며, 출력 경로를 원본 MP4와 같게 지정하면 overwrite 여부와 관계없이 거부합니다.
 
@@ -222,6 +246,7 @@ uv run recordersync process ~/Videos/day1 \
 --session-gap-seconds 10      새 녹음 세션으로 나눌 시간 공백
 --mode replace|mix|fallback   전체 교체, 혼합, 부분 구간 폴백
 --mix-profile PROFILE         conservative 고정값 또는 auto 측정 기반 추천·적용
+--video-mode auto|copy|encode 호환 원본 복사, 복사 강제, 재인코딩(기본: auto)
 --recommended-only            fallback에서 추천 기준을 통과한 부분 매칭만 출력
 --analysis-report PATH        저장한 분석 결과를 검증해 재분석 없이 처리
 --camera-audio-volume NUMBER  카메라 음량(기본: mix/fallback 1.0)
@@ -245,7 +270,7 @@ recordersync process --help
 
 JSON 키와 `matched` 같은 상태값은 자동화 호환성을 위해 영어로 고정되며, 사람이 읽는 `reason`과 `recommendation_reason`은 기본 한국어 또는 `--report-language en`의 영어로 출력됩니다. 상세 분석 JSON은 `analyze --json`을 사용하며, `process`의 stdout과 `--report` 파일도 JSON 형식입니다.
 
-JSON 리포트 v3는 v2의 상태별 `partial` 개수, 영상별 `coverage_ratio`, 시간순 `segments`와 처리 추천 계약을 유지합니다. 각 구간에는 세션 ID, 영상/외부 시작점, 길이, `tempo_ratio`와 신뢰도 수치가 있습니다. 음량 안전 모드를 사용한 영상에는 선택적으로 `audio_levels`가 추가되어 정책, float 입력 측정값, static gain 판정, 최종 AAC 측정값과 검증 실패 목록을 제공합니다. v3는 auto mix 영상에 `mix_recommendation`을 추가해 두 원본의 float 음량·저역 비중·spectral centroid·stereo 지표, 추천 component gain/HPF, 추천 또는 적용 상태를 제공합니다. `analyze --json`과 분석 `--report`에는 배치 전체에 대한 `recommended_command`도 포함되며, 안전한 부분 일치가 하나라도 있으면 `fallback`, 전체 일치만 있으면 기본 `replace` 명령을 제안합니다. fallback 추천에는 `--recommended-only`가 포함되어 기준 미달 부분 매칭은 출력하지 않습니다. 분석 `--report` 파일에는 `analysis_inputs`가 추가되어 추천된 `process --analysis-report`에서 재사용할 수 있습니다. stdout의 `analyze --json`은 실행 계획을 저장하지 않습니다.
+JSON 리포트 v4는 v3까지의 상태별 `partial` 개수, 영상별 `coverage_ratio`, 시간순 `segments`와 처리 추천 계약을 유지합니다. 각 구간에는 세션 ID, 영상/외부 시작점, 길이, `tempo_ratio`와 신뢰도 수치가 있습니다. 음량 안전 모드를 사용한 영상에는 선택적으로 `audio_levels`가 추가되어 정책, float 입력 측정값, static gain 판정, 최종 AAC 측정값과 검증 실패 목록을 제공합니다. auto mix 영상에는 `mix_recommendation`이 추가되어 두 원본의 float 음량·저역 비중·spectral centroid·stereo 지표, 추천 component gain/HPF, 추천 또는 적용 상태를 제공합니다. v4는 process 리포트의 렌더 대상 영상에 `video_processing`을 추가해 요청한 영상 모드, 실제 복사·재인코딩 여부와 사유를 제공합니다. `analyze --json`과 분석 `--report`에는 배치 전체에 대한 `recommended_command`도 포함되며, 안전한 부분 일치가 하나라도 있으면 `fallback`, 전체 일치만 있으면 기본 `replace` 명령을 제안합니다. fallback 추천에는 `--recommended-only`가 포함되어 기준 미달 부분 매칭은 출력하지 않습니다. 분석 `--report` 파일에는 `analysis_inputs`가 추가되어 추천된 `process --analysis-report`에서 재사용할 수 있습니다. 영상 처리 판정에 필요한 스트림 정보가 추가되었으므로 이전 버전으로 저장한 분석 리포트는 `analyze --report`로 다시 만들어야 합니다. stdout의 `analyze --json`은 실행 계획을 저장하지 않습니다.
 
 예를 들어 `clip.mov`를 `final_clip_synced.mp4`로 만들려면 다음처럼 실행합니다.
 
@@ -272,7 +297,7 @@ matches = match_videos(video_paths, sessions)
 
 `match_videos()`는 영상 하나의 probe·특징 추출·매칭 실패를 해당 영상의 `error` 결과로 반환하고 나머지 영상을 계속 분석합니다. 세션 타임라인 생성처럼 배치 전체에 공통된 선행 단계가 실패하면 예외를 그대로 전달합니다.
 
-가장 단순한 연동은 RecorderSync가 만든 표준 개별 MP4 목록을 TubeArchive의 기존 병합·업로드 경로에 전달하는 것입니다. 매칭 결과를 Transcoder가 직접 소비하려면 전체 매칭의 `session_id`, `external_start_seconds`, `tempo_ratio`뿐 아니라 부분 매칭의 `segments`와 각 구간의 세션 ID도 처리해야 합니다. 각 세션은 여러 레코더 조각을 concat 입력으로 다뤄야 하며, 첫 오디오 조각만 전달하면 조각 경계를 넘는 영상이 깨집니다.
+가장 단순한 연동은 RecorderSync가 만든 개별 MP4 목록을 TubeArchive의 기존 병합·업로드 경로에 전달하는 것입니다. 기본 `auto`는 원본 영상 스트림을 그대로 두므로 카메라마다 코덱, bitrate, 색 범위가 다를 수 있습니다. 코덱과 10-bit BT.709 limited range를 맞춘 출력이 필요하면 `--video-mode encode`를 지정합니다. 매칭 결과를 Transcoder가 직접 소비하려면 전체 매칭의 `session_id`, `external_start_seconds`, `tempo_ratio`뿐 아니라 부분 매칭의 `segments`와 각 구간의 세션 ID도 처리해야 합니다. 각 세션은 여러 레코더 조각을 concat 입력으로 다뤄야 하며, 첫 오디오 조각만 전달하면 조각 경계를 넘는 영상이 깨집니다.
 
 ## 전역 설치와 업데이트
 
@@ -314,7 +339,8 @@ bash scripts/install-hooks.sh
 - [테스트 전략](docs/development/testing.md)
 - [설치·실행·운영](docs/operations/guide.md)
 - [JSON 리포트 계약](docs/reference/report-schema.md)
-- [JSON Schema v3](schemas/recordersync-report-v3.schema.json)
+- [JSON Schema v4](schemas/recordersync-report-v4.schema.json)
+- [이전 JSON Schema v3](schemas/recordersync-report-v3.schema.json)
 - [이전 JSON Schema v2](schemas/recordersync-report-v2.schema.json)
 - [변경 이력](docs/project/changelog.md)
 - [릴리스 절차](docs/operations/releasing.md)

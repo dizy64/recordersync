@@ -31,11 +31,13 @@
 ## 목표 프로파일
 
 - 출력: MP4, 회전 적용 후 원본 표시 해상도와 프레임 타임스탬프/VFR 유지
-- 영상: HEVC 10-bit, VideoToolbox 50Mbps, BT.709 SDR, `hvc1`
+- 영상 처리: `--video-mode auto` 기본값은 호환 원본 스트림을 복사하고, `encode`는 항상 재인코딩하며, `copy`는 복사할 수 없는 영상을 렌더하지 않고 `error`로 남긴다.
+- 복사 조건: MOV/MP4, `hvc1` HEVC 또는 `avc1` H.264, 회전 없음, HDR 아님, primaries·matrix가 BT.709 또는 미지정. 복사는 color range를 바꾸지 않는다.
+- 인코딩: HEVC 10-bit, VideoToolbox 50Mbps, BT.709 SDR limited range, `hvc1`
 - 오디오: AAC 48kHz 256kbps
-- VideoToolbox 실패 시 libx265 10-bit 폴백
+- VideoToolbox 실패 시 libx265 10-bit 폴백. 스트림 복사 실패는 재인코딩으로 재시도하지 않는다.
 
-렌더 필터에 고정 `scale`, `pad`, `crop`, 배경 `overlay`를 추가하지 않는다. 세로 영상은 세로 픽셀 배열로 출력하고, 가로·세로 모두 원본 표시 해상도를 보존한다. 고정 `-r`을 추가하지 않고 `-fps_mode:v passthrough`를 유지한다. JSON 필드와 상태값은 번역하지 않고 `reason`만 `ko/en`으로 직렬화하며 CLI 기본값은 `ko`다.
+렌더 필터에 고정 `scale`, `pad`, `crop`, 배경 `overlay`를 추가하지 않는다. 세로 영상은 세로 픽셀 배열로 출력하고, 가로·세로 모두 원본 표시 해상도를 보존한다. 고정 `-r`을 추가하지 않고 인코딩에서는 `-fps_mode:v passthrough`를 유지한다. 복사 명령에는 인코딩·색 태그 옵션을 넣지 않고 첫 영상 스트림만 매핑한다. JSON 필드와 상태값은 번역하지 않고 `reason`만 `ko/en`으로 직렬화하며 CLI 기본값은 `ko`다.
 
 `analyze`는 전체 일치가 실패한 영상의 부분 구간까지 기본 진단하고 `--full-only`에서만 부분 탐색을 생략한다. 전체 일치가 성공하면 부분 탐색을 추가 실행하지 않는다. `process --mode fallback`은 일치 구간에 레코더음을 쓰고 나머지 구간에 카메라음을 쓴다. 승인 구간은 영상 타임라인에서 정렬되고 겹치지 않아야 하며, 기본 50ms crossfade로 경계 클릭을 완화한다. 부분 매칭은 `partial`, `coverage_ratio`, `segments`를 보존한다. 출력 버전과 필드별 호환성은 [리포트 구현](recordersync/report.py)과 버전별 스키마를 대조한다.
 

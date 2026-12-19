@@ -10,7 +10,7 @@ ffmpeg -version
 ffmpeg -hide_banner -encoders | rg 'hevc_videotoolbox|libx265'
 ```
 
-Python 3.14 이상과 `ffmpeg`, `ffprobe`가 PATH에 있어야 한다. VideoToolbox가 없으면 하드웨어 렌더는 실패하고 libx265 폴백을 시도하지만 처리 시간이 크게 늘어난다.
+Python 3.14 이상과 `ffmpeg`, `ffprobe`가 PATH에 있어야 한다. VideoToolbox가 없으면 하드웨어 렌더는 실패하고 libx265 폴백을 시도하지만 처리 시간이 크게 늘어난다. 기본 `--video-mode auto`에서 원본 영상 스트림을 복사할 수 있는 영상은 영상 인코더를 사용하지 않는다.
 
 ## 저장소 개발 환경
 
@@ -163,7 +163,7 @@ recordersync process /path/to/videos \
   --output-dir /path/to/output
 ```
 
-입력 파일의 size 또는 mtime이 바뀌거나 다른 영상 디렉터리에서 사용하면 실패한다. 이때 기존 결과를 강제로 사용하지 말고 `analyze --report`를 다시 실행한다. 입력 리포트와 처리 결과 `--report`에는 서로 다른 경로를 사용한다.
+입력 파일의 size 또는 mtime이 바뀌거나 다른 영상 디렉터리에서 사용하면 실패한다. 이때 기존 결과를 강제로 사용하지 말고 `analyze --report`를 다시 실행한다. 영상 처리 판정 정보가 없는 이전 버전의 분석 리포트도 `Unsupported analysis input version`으로 거부하므로 같은 방법으로 다시 만든다. 입력 리포트와 처리 결과 `--report`에는 서로 다른 경로를 사용한다.
 
 ```bash
 recordersync analyze /path/to/media --report-language en
@@ -183,7 +183,7 @@ recordersync analyze /path/to/videos \
   --min-partial-seconds 5
 ```
 
-사람용 목록에는 `부분`, 레코더 사용률, 승인 구간 수가 표시된다. 자동화는 `analyze --json`의 v3 `coverage_ratio`, `segments`, `recommended_command`를 사용한다. 추천된 fallback 명령은 `--recommended-only`를 포함해 추천 기준에 미달한 partial은 렌더하지 않는다.
+사람용 목록에는 `부분`, 레코더 사용률, 승인 구간 수가 표시된다. 자동화는 `analyze --json`의 `coverage_ratio`, `segments`, `recommended_command`를 사용한다. 추천된 fallback 명령은 `--recommended-only`를 포함해 추천 기준에 미달한 partial은 렌더하지 않는다.
 
 사람용 목록에서 실패 파일과 사유를 먼저 확인한다. 상세 JSON의 `summary`, `audio_sessions`, 각 영상의 `confidence`, `peak_margin`, 시작점은 자동화나 심층 진단에만 사용한다. JSON과 `analysis_inputs`에는 절대 경로와 파일 지문이 들어가므로 저장소나 공개 이슈에 커밋하지 않는다.
 
@@ -195,7 +195,7 @@ recordersync process /path/to/media \
   --dry-run
 ```
 
-렌더 없이 예상 출력 경로를 확인한다.
+렌더 없이 예상 출력 경로와 영상별 복사·재인코딩 판정을 확인한다. stderr의 `[영상 처리]`에 방식과 사유가 표시되고, `--video-mode copy`에서 복사할 수 없는 영상은 dry-run에서도 출력 경로 없이 `error`로 표시된다.
 
 ### 3. 렌더
 
@@ -269,6 +269,27 @@ fallback은 영상 앞뒤와 승인 구간 사이에 카메라음을 쓰고, 승
 
 두 값은 0.0~1.0 범위의 독립적인 FFmpeg 볼륨 배수다. 외부 음량은 모든 모드에 적용되고, 카메라 음량은 mix와 fallback에 적용된다. fallback은 양쪽 1.0이다. mix는 두 component를 `normalize=0`으로 합산한 뒤 float 신호를 측정해 최종 static gain을 적용하므로 비율을 보존한다. 합산 목표와 true-peak ceiling이 충돌하면 출력하지 않는다.
 
+### 영상 처리 방식 선택
+
+기본 `--video-mode auto`는 MOV·MP4 원본의 `hvc1` HEVC 또는 `avc1` H.264 스트림을 재인코딩 없이 복사한다. 회전 메타데이터, HLG·PQ HDR, BT.709가 아닌 primaries·matrix가 있으면 기존 HEVC 10-bit 50Mbps 경로로 재인코딩한다. 복사한 결과는 원본의 영상 bitrate, 색 범위, 프레임 타임스탬프를 그대로 가진다.
+
+여러 카메라 출력을 TubeArchive 등에서 재인코딩 없이 병합하려면 코덱, 10-bit 화소 형식, BT.709 limited range를 맞추도록 재인코딩을 명시한다. 해상도와 프레임 레이트는 이 옵션으로 바뀌지 않는다.
+
+```bash
+recordersync process /path/to/media \
+  --video-mode encode
+```
+
+원본 화질 보존을 반드시 보장해야 하면 `copy`를 명시한다. 복사할 수 없는 영상은 재인코딩하지 않고 `error`로 남으며 배치 종료 코드는 2다. 실제 복사 중 FFmpeg가 실패해도 재인코딩으로 다시 시도하지 않는다.
+
+```bash
+recordersync process /path/to/media \
+  --video-mode copy \
+  --dry-run
+```
+
+출력 디스크 공간은 모드마다 다르게 계산한다. 복사는 원본 영상 bitrate를 그대로 쓰므로 원본보다 크게 줄지 않고, 재인코딩은 원본 bitrate와 무관하게 50Mbps 기준이다. 원본이 50Mbps보다 낮은 영상은 재인코딩하면 오히려 커질 수 있다.
+
 ### LUFS와 true peak를 검증하는 교체
 
 외부 레코더음을 임의 배수가 아니라 목표 음량과 peak ceiling으로 처리하려면 다음 네 옵션을 빠짐없이 지정한다.
@@ -298,7 +319,7 @@ replace에서 이 계약은 `--external-audio-volume`의 비기본값, `--dry-ru
 recordersync process /path/to/media >result.json 2>progress.log
 ```
 
-`--overwrite`는 기존 결과를 교체해도 되는 경우에만 사용한다. 50Mbps 영상은 이론상 시간당 약 22.5GB이므로 출력 디스크 여유 공간을 먼저 확인한다.
+`--overwrite`는 기존 결과를 교체해도 되는 경우에만 사용한다. 재인코딩한 50Mbps 영상은 이론상 시간당 약 22.5GB이고, 복사한 영상은 원본 영상 bitrate만큼 차지하므로 출력 디스크 여유 공간을 먼저 확인한다.
 
 ## 임계값 조정
 
@@ -338,6 +359,9 @@ esac
 | 결과가 이미 존재 | 다른 output dir 또는 의도적인 `--overwrite` 사용 |
 | VideoToolbox 실패 | `ffmpeg -encoders`, macOS 권한, 디스크 공간 확인 |
 | libx265도 실패 | JSON error와 FFmpeg stderr, 지원 filter/codec 확인 |
+| `Video stream copy is not possible` | `--video-mode copy`에서 복사 조건을 만족하지 않는 영상. `video_processing.reason_code`를 확인하고 `auto` 또는 `encode`로 다시 실행 |
+| `FFmpeg video stream copy failed` | 원본 스트림을 MP4로 다시 담는 중 실패. FFmpeg stderr를 확인하고 필요하면 `--video-mode encode`를 명시 |
+| `Unsupported analysis input version` | 영상 처리 판정 정보가 없는 이전 분석 리포트. `analyze --report`를 다시 실행 |
 | 뒤쪽 싱크가 밀림 | `tempo_ratio`, 입력 클립 길이, 조각 경계 frame padding 회귀 확인 |
 | 외부 음악이 눈에 띄게 빠르거나 느림 | 리포트의 `tempo_ratio` 확인. 0.99~1.01 밖인 이전 출력은 사용하지 말고 최신 버전으로 다시 분석·렌더 |
 | 음량 안전 처리가 error | `audio_levels`에서 합산 입력 decoder error, gain 충돌량, 최종 AAC 검증 실패를 확인. mix는 합산 입력 분석이나 최종 검증이 실패하면 출력하지 않음 |
