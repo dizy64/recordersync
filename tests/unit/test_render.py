@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -947,6 +948,27 @@ def test_렌더러는_원본_영상을_절대_덮어쓰지_않는다() -> None:
         renderer.render(plan)
 
     run.assert_not_called()
+
+
+def test_렌더러는_다른_경로로_보이는_같은_원본_파일도_덮어쓰지_않는다(tmp_path: Path) -> None:
+    # 대소문자를 구분하지 않는 파일 시스템의 CLIP.MP4와 CLIP.mp4처럼 경로 문자열은 달라도
+    # 같은 파일인 경우를 하드 링크로 재현한다.
+    source = tmp_path / "clip.mov"
+    source.write_bytes(b"source")
+    output = tmp_path / "replace" / "clip.mp4"
+    output.parent.mkdir()
+    os.link(source, output)
+    plan = RenderPlan(replace(_video(), path=source), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert source.read_bytes() == b"source"
 
 
 def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용한다() -> None:

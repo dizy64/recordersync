@@ -19,6 +19,10 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 - JSON v4 영상별 optional `video_processing`(요청 모드, 실제 방식, `reason_code`, 번역된 사유)과 stderr `[영상 처리]` 요약
 - 공개 API `VideoMode`와 `build_render_plan(video_mode=...)`
 
+### 수정
+
+- 대소문자를 구분하지 않는 파일 시스템에서 `CLIP.MP4` 원본과 `CLIP.mp4` 출력처럼 경로 문자열만 다른 같은 파일이나 하드 링크를 원본으로 인식하지 못해 `--output-dir`을 원본 폴더로, `--overwrite`를 함께 지정하면 원본을 덮어쓰던 문제 수정
+
 ### 호환성
 
 - 사용자가 단독 사용하므로 기존 mix의 카메라 0.1/외부 1.0 기본값 호환성을 유지하지 않는다. 기존 비율이 필요하면 두 volume 옵션으로 명시한다.

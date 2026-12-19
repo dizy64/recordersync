@@ -234,6 +234,21 @@ def validate_output_affix(value: str) -> str:
     return value
 
 
+def _is_same_file(output_path: Path, source_path: Path) -> bool:
+    """경로 문자열이 달라도 같은 파일을 가리키면 원본으로 본다.
+
+    macOS 기본 APFS처럼 대소문자를 구분하지 않는 파일 시스템에서는 `CLIP.MP4`와
+    `CLIP.mp4`가 같은 파일이지만 `Path.resolve()`는 서로 다른 경로를 반환한다.
+    하드 링크도 같은 이유로 resolve 비교만으로는 막을 수 없다.
+    """
+    if output_path.resolve() == source_path.resolve():
+        return True
+    try:
+        return output_path.samefile(source_path)
+    except FileNotFoundError:
+        return False
+
+
 def resolve_output_path(
     video_path: Path,
     output_dir: Path,
@@ -885,7 +900,7 @@ class FFmpegRenderer:
         return self.render_with_report(plan).output_path
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
-        if plan.output_path.resolve() == plan.video.path.resolve():
+        if _is_same_file(plan.output_path, plan.video.path):
             raise ValueError("Output path must not overwrite the source video")
         if plan.output_path.exists() and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
