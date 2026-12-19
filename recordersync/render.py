@@ -252,27 +252,26 @@ class SourceMediaIndex:
     원자 교체가 원본 데이터를 바꾸지 않지만 같은 파일이므로 보수적으로 거부한다.
     레코더 오디오는 파일만 보호하고 폴더는 보호하지 않는다. 출력은 항상 `.mp4`라 오디오 탐색 대상이 아니기
     때문이다. 다만 녹음 조각이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라지므로
-    식별자로 비교한다. 출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만든다.
+    식별자로 비교한다. 없는 녹음 파일은 교체로 잃을 데이터가 없으므로 경로를 따로 비교하지 않는다.
+    파이프라인은 출력마다 모든 원본을 다시 조회하지 않도록 배치당 한 번 만들고, 렌더러는 렌더마다 그 영상과
+    녹음 조각만으로 만든다.
     """
 
     video_paths: frozenset[Path]
     video_file_ids: frozenset[tuple[int, int]]
     video_directory_ids: frozenset[tuple[int, int]]
-    audio_paths: frozenset[Path] = frozenset()
     audio_file_ids: frozenset[tuple[int, int]] = frozenset()
 
     @classmethod
     def from_paths(cls, video_paths: Iterable[Path], audio_paths: Iterable[Path] = ()) -> SourceMediaIndex:
         videos = tuple(video_paths)
-        audios = tuple(audio_paths)
         # 링크 대상이 아니라 영상이 발견된 폴더를 보호한다.
         directory_ids = (file_identity(directory) for directory in {path.parent for path in videos})
         return cls(
             frozenset(path.resolve() for path in videos),
             _existing_identities(videos),
             frozenset(directory_id for directory_id in directory_ids if directory_id is not None),
-            frozenset(path.resolve() for path in audios),
-            _existing_identities(audios),
+            _existing_identities(audio_paths),
         )
 
     def overwrite_reason(self, output_path: Path) -> str | None:
@@ -281,8 +280,6 @@ class SourceMediaIndex:
         resolved = output_path.resolve()
         if resolved in self.video_paths:
             return SOURCE_OVERWRITE_REASON
-        if resolved in self.audio_paths:
-            return SOURCE_AUDIO_OVERWRITE_REASON
         # 조회할 수 없는 출력은 교체할 기존 파일이 없거나, 상위 폴더에 접근할 수 없어 렌더도 그 위치에 쓰지 못한다.
         output_id = file_identity(output_path)
         if output_id is None:
