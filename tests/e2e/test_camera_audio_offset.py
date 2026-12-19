@@ -23,6 +23,7 @@ pytestmark = pytest.mark.e2e
 _AUDIO_DELAY_SECONDS = 0.5
 _FLASH_SECONDS = 2.0
 _PARTIAL_FLASH_SECONDS = 7.5
+_LEAD_FLASH_SECONDS = 5.25
 # 한 프레임(24fps 약 42ms)이 어긋나면 실패하도록 반 프레임보다 작게 둔다.
 _SYNC_TOLERANCE_SECONDS = 0.02
 _NOISE = "anoisesrc=color=pink:seed={seed}:duration={duration}:sample_rate=48000:amplitude=0.5"
@@ -35,6 +36,7 @@ class _OffsetProject:
     partial_dir: Path
     late: Path
     early: Path
+    lead: Path
     partial_late: Path
 
 
@@ -150,6 +152,15 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         f"{camera_audio},atrim=start=3:end=8.5,asetpts=PTS-STARTPTS",
         _flash_video(5.5, _FLASH_SECONDS - _AUDIO_DELAY_SECONDS, start=_AUDIO_DELAY_SECONDS),
     )
+    # 카메라 오디오 첫 샘플이 녹음 0.25초라 컨테이너 0초에 해당하는 녹음이 없다. 출력 앞 0.25초는 무음이어야
+    # 녹음 5초의 클릭이 컨테이너 5.25초에 맞는다.
+    lead = full_dir / "lead.mov"
+    _encode_camera(
+        lead,
+        [recorder_noise, camera_marker],
+        f"{camera_audio},atrim=start=0.25:end=5.75,asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS}/TB",
+        _flash_video(6.0, _LEAD_FLASH_SECONDS),
+    )
     # 무관한 5초, 녹음 3초부터 6초, 무관한 5초, 녹음 15초부터 6초를 잇는다. 두 일치 구간의 오프셋이 달라
     # 전체 일치가 아닌 부분 일치가 된다. 녹음 5초의 클릭은 컨테이너 7.5초다.
     partial_late = partial_dir / "partial-late.mov"
@@ -169,12 +180,12 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         _flash_video(22.5, _PARTIAL_FLASH_SECONDS),
     )
 
-    for delayed_audio in (late, partial_late):
+    for delayed_audio in (late, lead, partial_late):
         assert _start_time(delayed_audio, "audio") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
         assert _start_time(delayed_audio, "video") == pytest.approx(0.0, abs=0.001)
     assert _start_time(early, "video") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
     assert _start_time(early, "audio") == pytest.approx(0.0, abs=0.001)
-    return _OffsetProject(audio_dir, full_dir, partial_dir, late, early, partial_late)
+    return _OffsetProject(audio_dir, full_dir, partial_dir, late, early, lead, partial_late)
 
 
 @pytest.fixture(scope="module")
@@ -301,6 +312,22 @@ def test_오디오가_늦게_시작한_원본도_외부_녹음을_화면과_같�
     assert match["status"] == "matched"
     assert _flash_seconds(output) == pytest.approx(_FLASH_SECONDS, abs=0.001)
     assert _tone_onset_seconds(output, 1000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+
+
+@pytest.mark.parametrize(("mode", "video_mode"), _MODES)
+def test_녹음이_카메라_오디오보다_늦게_시작하면_앞을_무음으로_채워_화면과_같은_시각에_둔다(
+    offset_project: _OffsetProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    mode: str,
+    video_mode: str,
+) -> None:
+    match = processed(offset_project.full_dir, mode, video_mode).match(offset_project.lead)
+    output = Path(match["output"])
+
+    assert match["status"] == "matched"
+    assert match["external_start_seconds"] < _AUDIO_DELAY_SECONDS
+    assert _flash_seconds(output) == pytest.approx(_LEAD_FLASH_SECONDS, abs=0.001)
+    assert _tone_onset_seconds(output, 1000) == pytest.approx(_LEAD_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
 
 
 @pytest.mark.parametrize(("mode", "video_mode"), _MODES)

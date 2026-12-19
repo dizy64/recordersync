@@ -163,7 +163,9 @@ def _place_external(segment: RenderSegment, audio_start_seconds: float) -> _Exte
 
 
 def _delay_filter(seconds: float) -> str:
-    return f"adelay=delays={format_ffmpeg_number(seconds * 1000)}:all=1"
+    # atempo처럼 입력을 모아 두는 필터 뒤에서는 adelay가 시각 없는 무음 프레임을 먼저 내보내고, 뒤의
+    # apad·atrim이 이를 대부분 버린다. 샘플 수로 시각을 다시 매겨 요청한 무음 길이를 그대로 유지한다.
+    return f"adelay=delays={format_ffmpeg_number(seconds * 1000)}:all=1,asetpts=N/SR/TB"
 
 
 @dataclass(frozen=True, slots=True)
@@ -805,7 +807,7 @@ class FFmpegCommandBuilder:
         part_index = 0
         audio_start = plan.video.audio_start_seconds
         # 카메라음 구간은 출력 시각으로 자르므로 첫 샘플을 출력 시작 시각으로 옮긴 뒤 자른다.
-        camera_prefix = f"asetpts=PTS-STARTPTS,{_delay_filter(audio_start)}," if audio_start > 0 else ""
+        camera_prefix = f"{_delay_filter(audio_start)}," if audio_start > 0 else ""
 
         def add_camera(start: float, end: float) -> None:
             nonlocal part_index

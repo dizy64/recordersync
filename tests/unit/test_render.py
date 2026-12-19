@@ -1100,8 +1100,8 @@ def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용�
         (3.5, 1.0, "-ss 3 ", None),
         (3.5, 1.002, "-ss 2.999 ", None),
         # 앞당길 녹음이 없으면 출력 타임라인에서 모자란 만큼 무음으로 채운다.
-        (0.2, 1.0, "-ss 0 ", "adelay=delays=300:all=1,apad"),
-        (0.2, 2.0, "-ss 0 ", "adelay=delays=400:all=1,apad"),
+        (0.2, 1.0, "-ss 0 ", "adelay=delays=300:all=1,asetpts=N/SR/TB,apad"),
+        (0.2, 2.0, "-ss 0 ", "adelay=delays=400:all=1,asetpts=N/SR/TB,apad"),
     ],
 )
 def test_교체_명령은_늦게_시작한_카메라_오디오에_맞춰_외부_녹음을_배치한다(
@@ -1140,7 +1140,7 @@ def test_믹스_명령은_카메라_오디오를_원래_시작_시각에_두고_
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
     assert "-ss 3 -f concat -safe 0 -i concat.txt" in joined
-    assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,apad,atrim=duration=30" in joined
+    assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,asetpts=N/SR/TB,apad,atrim=duration=30" in joined
 
 
 def test_음량_분석_명령은_렌더와_같은_카메라_오디오_시작_보정을_측정한다() -> None:
@@ -1157,8 +1157,8 @@ def test_음량_분석_명령은_렌더와_같은_카메라_오디오_시작_보
     joined = " ".join(FFmpegCommandBuilder().build_audio_analysis(plan, Path("concat.txt")))
 
     assert "-ss 0 -f concat -safe 0 -i concat.txt" in joined
-    assert "aresample=48000,adelay=delays=300:all=1,apad" in joined
-    assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,apad" in joined
+    assert "aresample=48000,adelay=delays=300:all=1,asetpts=N/SR/TB,apad" in joined
+    assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,asetpts=N/SR/TB,apad" in joined
 
 
 def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카메라음을_늦춘다() -> None:
@@ -1188,7 +1188,7 @@ def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카�
 
     assert "-ss 10 -f concat -safe 0 -i first.txt" in joined
     assert "-ss 5 -f concat -safe 0 -i second.txt" in joined
-    camera = "[0:a:0]asetpts=PTS-STARTPTS,adelay=delays=500:all=1,atrim=start="
+    camera = "[0:a:0]adelay=delays=500:all=1,asetpts=N/SR/TB,atrim=start="
     assert f"{camera}0:end=2.55," in joined
     assert f"{camera}5.45:end=8.55," in joined
     assert f"{camera}10.45:end=30," in joined
@@ -1199,7 +1199,7 @@ def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카�
     ("external_start", "expected_seek", "expected_external"),
     [
         (3.5, "-ss 3 ", "atempo=1,atrim=duration=3.5,"),
-        (0.2, "-ss 0 ", "atempo=1,adelay=delays=300:all=1,atrim=duration=3.5,"),
+        (0.2, "-ss 0 ", "atempo=1,adelay=delays=300:all=1,asetpts=N/SR/TB,atrim=duration=3.5,"),
     ],
 )
 def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_이전까지_외부_녹음으로_채운다(
@@ -1221,7 +1221,7 @@ def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_�
 
     assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
     assert expected_external in joined
-    assert "[0:a:0]asetpts=PTS-STARTPTS,adelay=delays=500:all=1,atrim=start=3.45:end=30," in joined
+    assert "[0:a:0]adelay=delays=500:all=1,asetpts=N/SR/TB,atrim=start=3.45:end=30," in joined
     assert joined.count("atrim=start=") == 1
 
 
