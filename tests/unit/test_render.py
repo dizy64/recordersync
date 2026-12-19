@@ -1035,7 +1035,7 @@ def test_렌더러는_출력_폴더나_그_상위_경로가_파일이면_영상�
     tmp_path: Path,
     relative_output: str,
 ) -> None:
-    # 상위 경로가 파일이면 폴더 생성이 NotADirectoryError로 배치 전체를 멈추던 경우도 포함한다.
+    # 출력 폴더 자체나 그 상위 경로가 파일이면 렌더 전에 영상별 오류로 거부한다.
     blocker = tmp_path / "not-a-directory"
     blocker.write_bytes(b"file")
     plan = RenderPlan(_video(), _session(), blocker / relative_output, 0, 1, overwrite=True)
@@ -1052,7 +1052,7 @@ def test_렌더러는_출력_폴더나_그_상위_경로가_파일이면_영상�
 
 
 def test_렌더러는_출력_폴더가_끊어진_심볼릭_링크이면_영상별_오류로_거부한다(tmp_path: Path) -> None:
-    # 끊어진 링크 자리에는 폴더를 만들 수 없어 폴더 생성이 FileExistsError로 실패하던 경우다.
+    # 끊어진 링크 아래에는 폴더를 만들 수 없으므로 렌더 전에 거부한다.
     link = tmp_path / "output"
     link.symlink_to(tmp_path / "missing")
     plan = RenderPlan(_video(), _session(), link / "nested" / "clip.mp4", 0, 1, overwrite=True)
