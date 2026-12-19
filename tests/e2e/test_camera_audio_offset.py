@@ -1,0 +1,349 @@
+"""카메라 오디오가 입력 컨테이너 시작과 다른 시각에 시작하는 원본의 외부 녹음 배치 E2E."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from .conftest import probe_media, probe_video_timestamps, run_command
+
+pytestmark = pytest.mark.e2e
+
+# 매칭은 50ms 격자로 시작점을 찾으므로 합성 원본의 실제 오프셋을 격자 위에 둔다.
+# AAC는 priming 샘플만큼 첫 샘플이 앞당겨져 격자를 벗어나므로 카메라 오디오는 PCM으로 담는다.
+_AUDIO_DELAY_SECONDS = 0.5
+_FLASH_SECONDS = 2.0
+_PARTIAL_FLASH_SECONDS = 7.5
+# 한 프레임(24fps 약 42ms)이 어긋나면 실패하도록 반 프레임보다 작게 둔다.
+_SYNC_TOLERANCE_SECONDS = 0.02
+_NOISE = "anoisesrc=color=pink:seed={seed}:duration={duration}:sample_rate=48000:amplitude=0.5"
+
+
+@dataclass(frozen=True, slots=True)
+class _OffsetProject:
+    audio_dir: Path
+    full_dir: Path
+    partial_dir: Path
+    late: Path
+    early: Path
+    partial_late: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _ProcessRun:
+    report: dict[str, Any]
+
+    def match(self, source: Path) -> dict[str, Any]:
+        return next(match for match in self.report["matches"] if match["video"] == str(source))
+
+
+def _ffmpeg(*arguments: str) -> None:
+    run_command(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *arguments])
+
+
+def _tone(frequency: int, *seconds: float, duration: float) -> str:
+    gates = "+".join(rf"between(t\,{at}\,{at + 0.02})" for at in seconds)
+    return rf"aevalsrc=exprs=if({gates}\,0.2*sin(2*PI*{frequency}*t)\,0):s=48000:d={duration}"
+
+
+def _flash_video(duration: float, drawn_at: float, *, start: float = 0.0) -> tuple[str, str]:
+    source = f"testsrc2=size=180x320:rate=24:duration={duration}"
+    delay = f",setpts=PTS+{start}/TB" if start else ""
+    chain = (
+        "format=yuv420p,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
+        f"enable='between(t,{drawn_at},{drawn_at + 0.04})'{delay}"
+    )
+    return source, chain
+
+
+def _encode_camera(output: Path, audio_inputs: list[str], audio_graph: str, video: tuple[str, str]) -> None:
+    video_source, video_chain = video
+    video_input = len(audio_inputs)
+    _ffmpeg(
+        *(argument for source in audio_inputs for argument in ("-f", "lavfi", "-i", source)),
+        "-f",
+        "lavfi",
+        "-i",
+        video_source,
+        "-filter_complex",
+        f"{audio_graph}[a];[{video_input}:v]{video_chain}[v]",
+        "-map",
+        "[v]",
+        "-map",
+        "[a]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-bf",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        str(output),
+    )
+
+
+def _start_time(path: Path, codec_type: str) -> float:
+    streams = probe_media(path)["streams"]
+    return float(next(stream for stream in streams if stream["codec_type"] == codec_type)["start_time"])
+
+
+@pytest.fixture(scope="module")
+def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
+    """녹음 시각 5초의 1kHz 클릭이 화면 2초의 흰 프레임과 같은 순간인 공개 합성 원본을 만든다.
+
+    카메라 오디오는 녹음과 같은 seed의 잡음에 3kHz 표식만 더해 mix 출력에서 두 원본을 구분한다.
+    """
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg and ffprobe are required")
+
+    root = tmp_path_factory.mktemp("recordersync-camera-audio-offset-e2e")
+    audio_dir = root / "audio"
+    full_dir = root / "full"
+    partial_dir = root / "partial"
+    for directory in (audio_dir, full_dir, partial_dir):
+        directory.mkdir()
+
+    recorder_noise = _NOISE.format(seed=40, duration=24)
+    _ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        recorder_noise,
+        "-f",
+        "lavfi",
+        "-i",
+        _tone(1000, 5.0, duration=24),
+        "-filter_complex",
+        "[0:a][1:a]amix=inputs=2:normalize=0[a]",
+        "-map",
+        "[a]",
+        "-c:a",
+        "pcm_s16le",
+        str(audio_dir / "REC.wav"),
+    )
+    camera_audio = "[0:a][1:a]amix=inputs=2:normalize=0"
+    camera_marker = _tone(3000, 5.0, duration=24)
+
+    # 오디오 트랙만 늦게 시작한다. 녹음 3.5초부터의 카메라음이 컨테이너 0.5초에 놓인다.
+    late = full_dir / "late.mov"
+    _encode_camera(
+        late,
+        [recorder_noise, camera_marker],
+        f"{camera_audio},atrim=start=3.5:end=9,asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS}/TB",
+        _flash_video(6.0, _FLASH_SECONDS),
+    )
+    # 영상 트랙만 늦게 시작한다. 이때 출력 0초는 카메라 오디오 첫 샘플이다.
+    early = full_dir / "early.mov"
+    _encode_camera(
+        early,
+        [recorder_noise, camera_marker],
+        f"{camera_audio},atrim=start=3:end=8.5,asetpts=PTS-STARTPTS",
+        _flash_video(5.5, _FLASH_SECONDS - _AUDIO_DELAY_SECONDS, start=_AUDIO_DELAY_SECONDS),
+    )
+    # 무관한 5초, 녹음 3초부터 6초, 무관한 5초, 녹음 15초부터 6초를 잇는다. 두 일치 구간의 오프셋이 달라
+    # 전체 일치가 아닌 부분 일치가 된다. 녹음 5초의 클릭은 컨테이너 7.5초다.
+    partial_late = partial_dir / "partial-late.mov"
+    _encode_camera(
+        partial_late,
+        [
+            _NOISE.format(seed=101, duration=5),
+            _tone(3000, 2.0, duration=5),
+            recorder_noise,
+            _NOISE.format(seed=102, duration=5),
+        ],
+        f"{camera_audio}[head];[2:a]asplit[recorder_first][recorder_second];"
+        "[recorder_first]atrim=start=3:end=9,asetpts=PTS-STARTPTS[first];"
+        "[recorder_second]atrim=start=15:end=21,asetpts=PTS-STARTPTS[second];"
+        "[head][first][3:a][second]concat=n=4:v=0:a=1,"
+        f"asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS}/TB",
+        _flash_video(22.5, _PARTIAL_FLASH_SECONDS),
+    )
+
+    for delayed_audio in (late, partial_late):
+        assert _start_time(delayed_audio, "audio") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
+        assert _start_time(delayed_audio, "video") == pytest.approx(0.0, abs=0.001)
+    assert _start_time(early, "video") == pytest.approx(_AUDIO_DELAY_SECONDS, abs=0.001)
+    assert _start_time(early, "audio") == pytest.approx(0.0, abs=0.001)
+    return _OffsetProject(audio_dir, full_dir, partial_dir, late, early, partial_late)
+
+
+@pytest.fixture(scope="module")
+def processed(
+    offset_project: _OffsetProject,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Callable[[Path, str, str], _ProcessRun]:
+    runs: dict[tuple[Path, str, str], _ProcessRun] = {}
+
+    def run(video_dir: Path, mode: str, video_mode: str) -> _ProcessRun:
+        key = (video_dir, mode, video_mode)
+        if key not in runs:
+            # mix 기본 외부 볼륨은 클릭을 카메라 잡음보다 낮추므로 두 원본을 같은 볼륨으로 합산한다.
+            volume = ["--external-audio-volume", "1"] if mode == "mix" else []
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "recordersync",
+                    "process",
+                    str(video_dir),
+                    "--audio-dir",
+                    str(offset_project.audio_dir),
+                    "--output-dir",
+                    str(tmp_path_factory.mktemp(f"{video_dir.name}-{mode}-{video_mode}")),
+                    "--mode",
+                    mode,
+                    "--video-mode",
+                    video_mode,
+                    *volume,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=300,
+            )
+            assert result.returncode == 0, result.stderr
+            runs[key] = _ProcessRun(json.loads(result.stdout))
+        return runs[key]
+
+    return run
+
+
+def _flash_seconds(path: Path) -> float:
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=16:16,format=gray",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    frames = np.frombuffer(result.stdout, dtype=np.uint8).reshape(-1, 256)
+    return probe_video_timestamps(path)[int(np.argmax(frames.mean(axis=1)))]
+
+
+def _tone_onset_seconds(path: Path, frequency: int) -> float:
+    """첫 오디오 스트림에서 해당 주파수 표식이 시작되는 컨테이너 시각을 찾는다."""
+    band = f"bandpass=f={frequency}:width_type=h:w=60"
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-af",
+            f"{band},{band}",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    samples = np.frombuffer(result.stdout, dtype="<f4")
+    window = 96
+    envelope = np.sqrt(np.convolve(np.square(samples), np.ones(window) / window, mode="same"))
+    onset = int(np.argmax(envelope > envelope.max() / 2))
+    return _start_time(path, "audio") + onset / 48000
+
+
+_MODES = [
+    pytest.param(mode, video_mode, id=f"{mode}-{video_mode}")
+    for mode in ("replace", "mix", "fallback")
+    for video_mode in ("auto", "encode")
+]
+
+
+@pytest.mark.parametrize(("mode", "video_mode"), _MODES)
+def test_오디오가_늦게_시작한_원본도_외부_녹음을_화면과_같은_시각에_둔다(
+    offset_project: _OffsetProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    mode: str,
+    video_mode: str,
+) -> None:
+    match = processed(offset_project.full_dir, mode, video_mode).match(offset_project.late)
+    output = Path(match["output"])
+
+    assert match["status"] == "matched"
+    assert _flash_seconds(output) == pytest.approx(_FLASH_SECONDS, abs=0.001)
+    assert _tone_onset_seconds(output, 1000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+
+
+@pytest.mark.parametrize(("mode", "video_mode"), _MODES)
+def test_영상이_늦게_시작한_원본의_외부_녹음_배치는_그대로_유지한다(
+    offset_project: _OffsetProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    mode: str,
+    video_mode: str,
+) -> None:
+    match = processed(offset_project.full_dir, mode, video_mode).match(offset_project.early)
+    output = Path(match["output"])
+
+    assert match["status"] == "matched"
+    assert _flash_seconds(output) == pytest.approx(_FLASH_SECONDS, abs=0.001)
+    assert _tone_onset_seconds(output, 1000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+
+
+@pytest.mark.parametrize("video_mode", ["auto", "encode"])
+def test_믹스는_늦게_시작한_카메라_오디오를_원래_시각에_합산한다(
+    offset_project: _OffsetProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    video_mode: str,
+) -> None:
+    output = Path(processed(offset_project.full_dir, "mix", video_mode).match(offset_project.late)["output"])
+
+    assert _tone_onset_seconds(output, 3000) == pytest.approx(_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+
+
+@pytest.mark.parametrize("video_mode", ["auto", "encode"])
+def test_폴백은_늦게_시작한_카메라_오디오의_부분_일치와_카메라음을_원래_시각에_둔다(
+    offset_project: _OffsetProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    video_mode: str,
+) -> None:
+    source = offset_project.partial_late
+    match = processed(offset_project.partial_dir, "fallback", video_mode).match(source)
+    output = Path(match["output"])
+
+    assert match["status"] == "partial"
+    assert match["segments"][0]["video_start_seconds"] > 0
+    assert _flash_seconds(output) == pytest.approx(_PARTIAL_FLASH_SECONDS, abs=0.001)
+    assert _tone_onset_seconds(output, 1000) == pytest.approx(_PARTIAL_FLASH_SECONDS, abs=_SYNC_TOLERANCE_SECONDS)
+    assert _tone_onset_seconds(output, 3000) == pytest.approx(
+        _tone_onset_seconds(source, 3000),
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
