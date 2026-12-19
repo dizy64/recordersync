@@ -44,7 +44,7 @@ PY
 
 ## analysis_inputs
 
-`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `3`이다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 rotate 태그가 있는지를 나타낸다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
+`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `3`이다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `has_display_transform`, `color_primaries`, `color_space`를 필수로 추가했다. `has_display_transform`은 회전·반전 display matrix나 0도가 아니거나 해석할 수 없는 rotate 태그가 있는지를 나타낸다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
 
 입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 지문은 path·size·mtime만 확인하고 probe 메타데이터와 매칭 결과는 다시 계산하지 않으므로, 분석 리포트는 사용자가 직접 만든 신뢰 입력으로 다룬다. 계획 버전 2로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터가 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 경로로 지정할 수도 없다.
 
