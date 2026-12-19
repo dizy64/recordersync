@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -523,11 +524,11 @@ def _report_folder(path: Path) -> Path | None:
 
 
 def _path_key(path: Path) -> str:
-    return str(path.resolve()).casefold()
+    return unicodedata.normalize("NFC", str(path.resolve())).casefold()
 
 
 def _may_be_same_path(first: Path, second: Path) -> bool:
-    """아직 없는 경로도 대소문자 무시 파일 시스템에서 같은 위치가 될 수 있으면 참이다."""
+    """아직 없는 경로도 대소문자·유니코드 정규화를 무시하는 파일 시스템에서 같은 위치가 될 수 있으면 참이다."""
 
     return _same_file(first, second) or _path_key(first) == _path_key(second)
 

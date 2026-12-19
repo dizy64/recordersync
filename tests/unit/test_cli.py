@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import stat
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -14,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from recordersync.audio_levels import OutputChannelLayout
-from recordersync.cli import build_parser, main
+from recordersync.cli import PROCESS_REPORT_NAME, build_parser, main
 from recordersync.media import VideoInfo
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioChunk, AudioMatch, AudioMatchSegment, MatchStatus, RecordingSession
@@ -1220,6 +1221,24 @@ def test_메인은_블록_장치_리포트_경로를_분석_전에_거부한다(
 
     assert exit_code == 1
     assert "--report must be a file path" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+
+
+def test_메인_분석은_유니코드_정규화만_다른_기본_처리_리포트_경로를_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir = tmp_path / unicodedata.normalize("NFC", "영상")
+    video_dir.mkdir()
+    (video_dir / "clip.mov").write_bytes(b"source video")
+    report_path = tmp_path / unicodedata.normalize("NFD", "영상") / "replace" / PROCESS_REPORT_NAME
+    pipeline = MagicMock()
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["analyze", str(video_dir), "--report", str(report_path)])
+
+    assert exit_code == 1
+    assert "analyze --report must not be the default process report path" in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
 
 
