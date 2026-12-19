@@ -2008,6 +2008,44 @@ def test_메인_모의_실행은_출력_경로의_폴더를_오류로_보고한�
     assert payload["matches"][0]["reason"] == "출력 경로에 같은 이름의 폴더가 있습니다."
 
 
+def test_메인_처리는_파일인_출력_폴더의_기본_리포트_경로를_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    output_dir = tmp_path / "out"
+    output_dir.write_bytes(b"file")
+    pipeline = MagicMock()
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(video_dir), "--audio-dir", str(audio_dir), "--output-dir", str(output_dir)])
+
+    assert exit_code == 1
+    assert "default process report path must be a file path" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+    assert output_dir.read_bytes() == b"file"
+
+
+def test_메인_모의_실행은_파일인_출력_폴더를_렌더_대상_영상의_오류로_보고한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "out"
+    output_dir.write_bytes(b"file")
+    video = _copyable_video(tmp_path / "clip.mov")
+    bundle = AnalysisBundle(sessions=(), videos=(video,), matches=(AudioMatch(video.path, 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), "--dry-run", "--output-dir", str(output_dir)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["matches"][0]["status"] == "error"
+    assert payload["matches"][0]["reason"] == "출력 폴더 경로에 폴더가 아닌 파일이 있습니다."
+
+
 def test_메인_모의_실행은_레코더_오디오와_같은_파일이_되는_출력을_오류로_보고한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
