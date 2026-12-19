@@ -1436,6 +1436,15 @@ def test_메인_처리는_경로_stat의_장치_번호가_다른_입력_분석_�
 def test_메인_처리는_소켓으로_연결된_리포트_경로에_결과를_직접_쓴다(tmp_path: Path) -> None:
     video_dir, audio_dir, _, _ = _source_media(tmp_path)
     receiver, sender = socket.socketpair()
+    chunks: list[bytes] = []
+
+    def receive() -> None:
+        while chunk := receiver.recv(65536):
+            chunks.append(chunk)
+
+    # 리포트가 소켓 버퍼보다 커져도 쓰기가 멈추지 않도록 따로 읽는다.
+    reader = threading.Thread(target=receive, daemon=True)
+    reader.start()
     pipeline = MagicMock()
     pipeline.analyze.return_value = AnalysisBundle((), (), ())
     try:
@@ -1451,16 +1460,13 @@ def test_메인_처리는_소켓으로_연결된_리포트_경로에_결과를_�
                     f"/dev/fd/{sender.fileno()}",
                 ]
             )
-        sender.close()
-        received = b""
-        while chunk := receiver.recv(65536):
-            received += chunk
     finally:
         sender.close()
+        reader.join(timeout=5)
         receiver.close()
 
     assert exit_code == 0
-    assert json.loads(received.decode("utf-8"))["summary"]["total"] == 0
+    assert json.loads(b"".join(chunks).decode("utf-8"))["summary"]["total"] == 0
 
 
 def test_메인_분석은_유니코드_정규화만_다른_기본_처리_리포트_경로를_거부한다(
