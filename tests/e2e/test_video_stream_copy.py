@@ -14,6 +14,7 @@ import pytest
 
 from .conftest import (
     STREAM_COPY_FLASH_SECONDS,
+    STREAM_COPY_VIDEO_DELAY_SECONDS,
     StreamCopySyntheticProject,
     probe_media,
     probe_video_timestamps,
@@ -111,6 +112,19 @@ def _streams(path: Path) -> list[dict[str, Any]]:
 
 def _video_stream(path: Path) -> dict[str, Any]:
     return next(stream for stream in _streams(path) if stream["codec_type"] == "video")
+
+
+def _stream_start_gap_seconds(path: Path) -> float:
+    """첫 영상과 첫 오디오의 표시 시작 시각 차이를 구한다."""
+    streams = _streams(path)
+    video = next(stream for stream in streams if stream["codec_type"] == "video")
+    audio = next(stream for stream in streams if stream["codec_type"] == "audio")
+    return float(video["start_time"]) - float(audio["start_time"])
+
+
+def _has_display_matrix(video: dict[str, Any]) -> bool:
+    side_data = video.get("side_data_list", [])
+    return any(item.get("side_data_type") == "Display Matrix" for item in side_data)
 
 
 def _video_packets(path: Path) -> list[tuple[str, str, str]]:
@@ -278,6 +292,24 @@ def test_자동_모드는_B프레임과_편집_목록이_있는_원본을_복사
     assert first_packet_dts < 0
     assert source_flash.seconds == pytest.approx(STREAM_COPY_FLASH_SECONDS, abs=0.001)
     assert output_flash.seconds == pytest.approx(source_flash.seconds, abs=0.001)
+    assert _stream_start_gap_seconds(output) == pytest.approx(_stream_start_gap_seconds(source), abs=0.001)
+    assert _audio_onset_seconds(output) == pytest.approx(output_flash.seconds, abs=_AV_SYNC_TOLERANCE_SECONDS)
+
+
+def test_자동_모드는_영상_시작_오프셋이_있는_편집_목록을_복사해도_시작_시각과_동기를_유지한다(
+    stream_copy_project: StreamCopySyntheticProject,
+    auto_run: _ProcessRun,
+) -> None:
+    source = stream_copy_project.delayed_video
+    match = auto_run.match(source)
+    output = Path(match["output"])
+    output_flash = _flash(output)
+
+    assert float(_video_stream(source)["start_time"]) == pytest.approx(STREAM_COPY_VIDEO_DELAY_SECONDS, abs=0.001)
+    assert _flash(source).seconds == pytest.approx(STREAM_COPY_FLASH_SECONDS, abs=0.001)
+    assert match["video_processing"]["method"] == "copy"
+    assert _stream_start_gap_seconds(output) == pytest.approx(_stream_start_gap_seconds(source), abs=0.001)
+    assert output_flash.seconds == pytest.approx(_flash(source).seconds, abs=0.001)
     assert _audio_onset_seconds(output) == pytest.approx(output_flash.seconds, abs=_AV_SYNC_TOLERANCE_SECONDS)
 
 
@@ -294,17 +326,26 @@ def test_자동_모드는_hvc1_HEVC를_같은_태그로_복사한다(
     assert _video_packets(output) == _video_packets(source)
 
 
-def test_자동_모드는_회전_메타데이터가_있는_영상을_재인코딩해_화면_방향을_적용한다(
+@pytest.mark.parametrize(
+    ("source_name", "expected_size"),
+    [("rotated", (320, 180)), ("flipped", (180, 320))],
+)
+def test_자동_모드는_display_matrix가_있는_영상을_재인코딩해_화면_변환을_적용한다(
     stream_copy_project: StreamCopySyntheticProject,
     auto_run: _ProcessRun,
+    source_name: str,
+    expected_size: tuple[int, int],
 ) -> None:
-    match = auto_run.match(stream_copy_project.rotated)
+    source = getattr(stream_copy_project, source_name)
+    match = auto_run.match(source)
     video = _video_stream(Path(match["output"]))
 
+    assert _has_display_matrix(_video_stream(source))
     assert match["video_processing"]["method"] == "encode"
     assert match["video_processing"]["reason_code"] == "rotation_required"
     assert video["codec_name"] == "hevc"
-    assert (video["width"], video["height"]) == (320, 180)
+    assert (video["width"], video["height"]) == expected_size
+    assert not _has_display_matrix(video)
 
 
 def test_자동_모드는_HLG_영상을_SDR로_재인코딩한다(
@@ -320,15 +361,28 @@ def test_자동_모드는_HLG_영상을_SDR로_재인코딩한다(
     assert video["color_transfer"] == "bt709"
 
 
+def test_자동_모드는_BT709가_아닌_색_기준을_재인코딩한다(
+    stream_copy_project: StreamCopySyntheticProject,
+    auto_run: _ProcessRun,
+) -> None:
+    match = auto_run.match(stream_copy_project.bt601)
+
+    assert match["video_processing"]["method"] == "encode"
+    assert match["video_processing"]["reason_code"] == "unsupported_color"
+    assert _video_stream(Path(match["output"]))["codec_name"] == "hevc"
+
+
 def test_복사_강제_모드는_복사할_수_없는_영상을_오류로_남기고_출력하지_않는다(
     stream_copy_project: StreamCopySyntheticProject,
     copy_run: _ProcessRun,
 ) -> None:
     assert copy_run.returncode == 2
-    assert copy_run.report["summary"]["error"] == 2
+    assert copy_run.report["summary"]["error"] == 4
     for source, reason_code in (
         (stream_copy_project.rotated, "rotation_required"),
+        (stream_copy_project.flipped, "rotation_required"),
         (stream_copy_project.hlg, "hdr_conversion_required"),
+        (stream_copy_project.bt601, "unsupported_color"),
     ):
         match = copy_run.match(source)
         assert match["status"] == "error"
@@ -337,7 +391,7 @@ def test_복사_강제_모드는_복사할_수_없는_영상을_오류로_남기
         assert match["video_processing"]["reason_code"] == reason_code
         assert f"[영상 처리] {source.name} | 방식: 복사 불가" in copy_run.stderr
     output_dir = Path(copy_run.match(stream_copy_project.compatible_h264)["output"]).parent
-    assert sorted(path.name for path in output_dir.glob("*.mp4")) == ["copy.mp4", "hevc.mp4"]
+    assert sorted(path.name for path in output_dir.glob("*.mp4")) == ["copy.mp4", "delayed.mp4", "hevc.mp4"]
 
 
 def test_재인코딩_모드는_full_range_원본을_10비트_limited_range로_변환한다(
@@ -356,3 +410,19 @@ def test_재인코딩_모드는_full_range_원본을_10비트_limited_range로_�
     assert video["codec_name"] == "hevc"
     assert video["color_range"] == "tv"
     assert _flash(output).peak_luma == pytest.approx(expected_peak, abs=4)
+
+
+def test_재인코딩_모드는_회전과_HLG_영상에_기존_변환을_적용한다(
+    stream_copy_project: StreamCopySyntheticProject,
+    encode_run: _ProcessRun,
+) -> None:
+    rotated = _video_stream(Path(encode_run.match(stream_copy_project.rotated)["output"]))
+    hlg = _video_stream(Path(encode_run.match(stream_copy_project.hlg)["output"]))
+
+    assert (rotated["width"], rotated["height"]) == (320, 180)
+    assert not _has_display_matrix(rotated)
+    assert hlg["color_transfer"] == "bt709"
+    assert {
+        encode_run.match(source)["video_processing"]["reason_code"]
+        for source in (stream_copy_project.rotated, stream_copy_project.hlg)
+    } == {"encode_requested"}

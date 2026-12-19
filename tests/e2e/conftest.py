@@ -50,12 +50,17 @@ class StreamCopySyntheticProject:
     audio_dir: Path
     compatible_h264: Path
     compatible_hevc: Path
+    delayed_video: Path
     rotated: Path
+    flipped: Path
     hlg: Path
+    bt601: Path
 
 
 # 카메라 영상은 레코더 3초 지점부터 잘라 만들므로 레코더 5초의 클릭은 영상 2초의 흰 프레임과 같은 순간이다.
 STREAM_COPY_FLASH_SECONDS = 2.0
+# 영상 트랙만 늦게 시작해 MP4 편집 목록에 빈 구간이 생기는 원본의 시작 오프셋.
+STREAM_COPY_VIDEO_DELAY_SECONDS = 0.5
 
 
 def run_command(command: list[str], *, timeout: int = FFMPEG_TIMEOUT_SECONDS) -> str:
@@ -544,6 +549,18 @@ def _camera_clip_inputs(recorder: Path) -> tuple[str, ...]:
     )
 
 
+def _flash_filter(color_parameters: str, *, video_delay_seconds: float = 0.0) -> str:
+    """흰 프레임을 그린 뒤 영상 시각만 밀어 컨테이너 시각 STREAM_COPY_FLASH_SECONDS에 오게 한다."""
+    drawn_at = STREAM_COPY_FLASH_SECONDS - video_delay_seconds
+    delay = f"setpts=PTS+{video_delay_seconds}/TB," if video_delay_seconds else ""
+    return (
+        "[1:v]format=yuv420p,"
+        "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
+        f"enable='between(t,{drawn_at},{drawn_at + 0.04})',"
+        f"{delay}setparams={color_parameters}[v]"
+    )
+
+
 @pytest.fixture(scope="module")
 def stream_copy_project(tmp_path_factory: pytest.TempPathFactory) -> StreamCopySyntheticProject:
     """영상 스트림 복사 판정과 복사 결과를 검증할 공개 합성 원본을 만든다."""
@@ -579,18 +596,12 @@ def stream_copy_project(tmp_path_factory: pytest.TempPathFactory) -> StreamCopyS
     _ffmpeg("-f", "lavfi", "-i", "color=c=red:s=64x64:d=0.04", "-frames:v", "1", str(cover))
 
     compatible_h264 = video_dir / "copy.mp4"
-    flash_end = STREAM_COPY_FLASH_SECONDS + 0.04
     _ffmpeg(
         *_camera_clip_inputs(recorder),
         "-i",
         str(cover),
         "-filter_complex",
-        (
-            "[1:v]format=yuv420p,"
-            "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
-            f"enable='between(t,{STREAM_COPY_FLASH_SECONDS},{flash_end})',"
-            "setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
-        ),
+        _flash_filter("range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709"),
         "-map",
         "[v]",
         "-map",
@@ -638,6 +649,29 @@ def stream_copy_project(tmp_path_factory: pytest.TempPathFactory) -> StreamCopyS
         str(compatible_hevc),
     )
 
+    delayed_video = video_dir / "delayed.mp4"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-filter_complex",
+        _flash_filter(
+            "range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            video_delay_seconds=STREAM_COPY_VIDEO_DELAY_SECONDS,
+        ),
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-bf",
+        "2",
+        "-c:a",
+        "aac",
+        str(delayed_video),
+    )
+
     _ffmpeg(
         *_camera_clip_inputs(recorder),
         "-map",
@@ -656,6 +690,8 @@ def stream_copy_project(tmp_path_factory: pytest.TempPathFactory) -> StreamCopyS
     )
     rotated = video_dir / "rotated.mp4"
     _ffmpeg("-display_rotation", "90", "-i", str(rotation_base), "-map", "0", "-c", "copy", str(rotated))
+    flipped = video_dir / "flipped.mp4"
+    _ffmpeg("-display_vflip", "-i", str(rotation_base), "-map", "0", "-c", "copy", str(flipped))
 
     hlg = video_dir / "hlg.mov"
     _ffmpeg(
@@ -674,4 +710,32 @@ def stream_copy_project(tmp_path_factory: pytest.TempPathFactory) -> StreamCopyS
         "aac",
         str(hlg),
     )
-    return StreamCopySyntheticProject(video_dir, audio_dir, compatible_h264, compatible_hevc, rotated, hlg)
+
+    bt601 = video_dir / "bt601.mov"
+    _ffmpeg(
+        *_camera_clip_inputs(recorder),
+        "-filter_complex",
+        "[1:v]format=yuv420p,setparams=range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m[v]",
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        str(bt601),
+    )
+    return StreamCopySyntheticProject(
+        video_dir,
+        audio_dir,
+        compatible_h264,
+        compatible_hevc,
+        delayed_video,
+        rotated,
+        flipped,
+        hlg,
+        bt601,
+    )
