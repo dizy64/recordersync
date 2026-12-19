@@ -12,6 +12,7 @@ from recordersync import __version__
 from recordersync.analysis_plan import load_analysis_report, write_analysis_report
 from recordersync.audio_levels import AudioLevelPolicy, OutputChannelLayout
 from recordersync.matching import MatchOptions
+from recordersync.media import SUPPORTED_MEDIA_EXTENSIONS, file_identity, is_source_media_file
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, MatchStatus
 from recordersync.pipeline import (
@@ -37,7 +38,7 @@ from recordersync.report import (
 from recordersync.video_processing import VideoMode, VideoProcessingDecision
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 
 _DEFAULT_MATCH_OPTIONS = MatchOptions()
@@ -478,8 +479,48 @@ def _validate_process_options(
         or args.session_gap_seconds != _DEFAULT_SESSION_GAP_SECONDS
     ):
         parser.error("--analysis-report cannot be combined with analysis options")
-    if args.report is not None and args.analysis_report.resolve() == args.report.resolve():
+
+
+REPORT_SOURCE_OVERWRITE_REASON = "Report path must not replace source media"
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """경로 문자열이 달라도 대소문자 무시 파일 시스템, 하드 링크, 심볼릭 링크로 같은 파일이면 참이다."""
+
+    if first.resolve() == second.resolve():
+        return True
+    first_id = file_identity(first)
+    return first_id is not None and first_id == file_identity(second)
+
+
+def _validate_report_option(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """리포트가 원본 미디어나 입력 분석 리포트를 교체할 수 있는 경로를 분석 전에 거부한다.
+
+    리포트는 JSON이므로 영상·오디오 확장자를 쓸 이유가 없다. 확장자로 거부하면 원본 폴더의 미디어,
+    대소문자만 다른 경로, 이번 실행에서 매칭하지 않은 미디어를 파일 시스템과 무관하게 함께 막는다.
+    """
+
+    if args.report is None:
+        return
+    if args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
+        parser.error("--report must not use a video or audio file extension")
+    analysis_report = getattr(args, "analysis_report", None)
+    if analysis_report is not None and _same_file(analysis_report, args.report):
         parser.error("--analysis-report and --report must use different paths")
+
+
+def _report_path(args: argparse.Namespace, output_dir: Path) -> Path | None:
+    report: Path | None = args.report
+    if report is None and args.command == "process" and not args.dry_run:
+        report = output_dir / "recordersync-report.json"
+    return report
+
+
+def _ensure_report_keeps_sources(report_path: Path | None, source_dirs: Iterable[Path]) -> None:
+    """미디어 확장자가 아닌 링크로 원본 미디어를 가리키는 리포트 경로를 분석·렌더 전에 거부한다."""
+
+    if report_path is not None and is_source_media_file(report_path, source_dirs):
+        raise ValueError(REPORT_SOURCE_OVERWRITE_REASON)
 
 
 def _validate_auto_mix_options(
@@ -579,15 +620,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     render_mode = RenderMode(args.mode) if args.command == "process" else RenderMode.REPLACE
     mix_profile = MixProfile(args.mix_profile) if args.command == "process" else MixProfile.CONSERVATIVE
     _validate_process_options(parser, args, render_mode)
+    _validate_report_option(parser, args)
     audio_level_policy = _audio_level_policy(parser, args)
+    report_path = _report_path(args, output_dir)
 
     try:
+        _ensure_report_keeps_sources(report_path, (args.video_dir, audio_dir))
         bundle = _analysis_bundle(
             args,
             pipeline,
             audio_dir=audio_dir,
             output_dir=output_dir,
         )
+        # 재사용 분석 리포트의 오디오는 VIDEO_DIR 밖에 있을 수 있으므로 실제 원본 폴더로 다시 확인한다.
+        _ensure_report_keeps_sources(report_path, (path.parent for path in bundle.source_paths()))
         if args.command == "analyze":
             report = bundle.report()
             report = replace(
@@ -627,9 +673,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "process":
             _print_process_summaries(report)
 
-        report_path = args.report
-        if report_path is None and args.command == "process" and not args.dry_run:
-            report_path = output_dir / "recordersync-report.json"
         if report_path is not None:
             if args.command == "analyze":
                 write_analysis_report(

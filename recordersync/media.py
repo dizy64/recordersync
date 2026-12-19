@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from recordersync.sessions import natural_sort_key
 
 SUPPORTED_AUDIO_EXTENSIONS = frozenset({".aac", ".aif", ".aiff", ".flac", ".m4a", ".mp3", ".wav", ".wave"})
 SUPPORTED_VIDEO_EXTENSIONS = frozenset({".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mts", ".webm"})
+SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
 FFPROBE_TIMEOUT_SECONDS = 30.0
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
@@ -68,6 +70,38 @@ def _discover_files(directory: Path, extensions: frozenset[str]) -> list[Path]:
         (path for path in directory.iterdir() if path.is_file() and path.suffix.casefold() in extensions),
         key=lambda path: natural_sort_key(path.name),
     )
+
+
+def file_identity(path: Path) -> tuple[int, int] | None:
+    """심볼릭 링크를 따라간 파일 식별자. 조회할 수 없는 경로는 None이다."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+def is_source_media_file(path: Path, source_dirs: Iterable[Path]) -> bool:
+    """path가 원본 폴더에 있는 지원 미디어와 같은 파일인지 판정한다.
+
+    경로 문자열이 아니라 파일 식별자로 비교해 하드 링크와 심볼릭 링크를 함께 막는다. 이번 실행에서
+    매칭하지 않은 미디어도 원본 폴더에 있으면 보호한다. 아직 없는 경로는 교체할 원본이 없으므로 통과한다.
+    """
+
+    target = file_identity(path)
+    if target is None:
+        return False
+    for directory in dict.fromkeys(source_dirs):
+        try:
+            entries = tuple(directory.iterdir())
+        except OSError:
+            continue
+        if any(
+            entry.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS and file_identity(entry) == target
+            for entry in entries
+        ):
+            return True
+    return False
 
 
 def discover_audio_files(directory: Path) -> list[Path]:
