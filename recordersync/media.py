@@ -164,7 +164,12 @@ def _optional_seconds(value: object, field: str) -> float | None:
     return parsed
 
 
-def _audio_start_seconds(file_format: dict[str, Any], audio_stream: dict[str, Any] | None) -> float:
+def _audio_start_seconds(
+    path: Path,
+    file_format: dict[str, Any],
+    video_stream: dict[str, Any],
+    audio_stream: dict[str, Any] | None,
+) -> float:
     """카메라 오디오 첫 샘플이 입력 컨테이너 시작에서 떨어진 시간.
 
     FFmpeg는 입력 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이 출력 0초다.
@@ -177,7 +182,19 @@ def _audio_start_seconds(file_format: dict[str, Any], audio_stream: dict[str, An
     container_start = _optional_seconds(file_format.get("start_time"), "start_time")
     if audio_start is None or container_start is None:
         return 0.0
-    return max(0.0, audio_start - container_start)
+    offset = max(0.0, audio_start - container_start)
+    if offset > 0:
+        # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝과 비교한다. 마지막 프레임 뒤에 시작한 오디오는
+        # 화면에 맞출 녹음이 없으니 보정하지 않고 사유를 남긴다. 영상 길이를 밝히지 않으면 컨테이너 길이 검증만 남는다.
+        video_start = _optional_seconds(video_stream.get("start_time"), "video start_time")
+        video_duration = _optional_seconds(video_stream.get("duration"), "video duration")
+        if (
+            video_start is not None
+            and video_duration is not None
+            and offset >= video_start - container_start + video_duration
+        ):
+            raise MediaError(f"Camera audio starts after the last video frame: {path}")
+    return offset
 
 
 class FFmpegTools:
@@ -277,7 +294,7 @@ class FFmpegTools:
             has_display_transform=_has_display_transform(video_stream),
             color_primaries=_optional_text(video_stream.get("color_primaries")),
             color_space=_optional_text(video_stream.get("color_space")),
-            audio_start_seconds=_audio_start_seconds(file_format, audio_stream),
+            audio_start_seconds=_audio_start_seconds(path, file_format, video_stream, audio_stream),
         )
 
     def extract_features(self, path: Path) -> FloatArray:

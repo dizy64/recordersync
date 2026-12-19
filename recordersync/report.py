@@ -64,6 +64,7 @@ _KOREAN_REASON_PREFIXES = {
     "Output already exists: ": "출력 파일이 이미 존재합니다: ",
     "No audio stream found: ": "오디오 스트림을 찾을 수 없습니다: ",
     "No video stream found: ": "비디오 스트림을 찾을 수 없습니다: ",
+    "Camera audio starts after the last video frame: ": "카메라 오디오가 마지막 영상 프레임 뒤에서 시작합니다: ",
     "Timed out probing media: ": "미디어 정보를 읽는 중 시간 제한을 초과했습니다: ",
     "Failed to probe ": "미디어 정보를 읽지 못했습니다: ",
     "Invalid ffprobe JSON for ": "ffprobe JSON이 올바르지 않습니다: ",

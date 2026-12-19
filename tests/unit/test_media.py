@@ -198,6 +198,40 @@ def test_영상_분석은_입력_시작_기준_카메라_오디오_시작_시각
 
 
 @pytest.mark.parametrize(
+    ("video_start", "audio_start", "accepted"),
+    [
+        # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝(0+6초) 뒤에 시작한 오디오도 그 안에 있다.
+        ("0.000000", "8.000000", False),
+        ("0.000000", "6.000000", False),
+        ("1.000000", "6.500000", True),
+    ],
+)
+def test_영상_분석은_마지막_영상_프레임_뒤에_시작하는_카메라_오디오를_거부한다(
+    tmp_path: Path,
+    video_start: str,
+    audio_start: str,
+    accepted: bool,
+) -> None:
+    video = tmp_path / "clip.mov"
+    video.touch()
+    payload = {
+        "format": {"duration": "14", "start_time": "0.000000"},
+        "streams": [
+            {"codec_type": "video", "width": 64, "height": 64, "start_time": video_start, "duration": "6.000000"},
+            {"codec_type": "audio", "channels": 2, "start_time": audio_start},
+        ],
+    }
+    completed = CompletedProcess(["ffprobe"], 0, stdout=json.dumps(payload), stderr="")
+
+    with patch("recordersync.media.subprocess.run", return_value=completed):
+        if accepted:
+            assert FFmpegTools().probe_video(video).audio_start_seconds == pytest.approx(float(audio_start))
+        else:
+            with pytest.raises(MediaError, match="Camera audio starts after the last video frame"):
+                FFmpegTools().probe_video(video)
+
+
+@pytest.mark.parametrize(
     ("has_audio", "audio_start_seconds", "message"),
     [
         (True, -0.1, "audio_start_seconds must be a finite number >= 0"),
