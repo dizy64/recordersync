@@ -35,6 +35,7 @@ from recordersync.report import (
     format_audio_level_summary,
     format_mix_recommendation_summary,
     format_video_processing_summary,
+    is_direct_write_target,
 )
 from recordersync.video_processing import VideoMode, VideoProcessingDecision
 
@@ -509,59 +510,70 @@ def _report_path(args: argparse.Namespace, output_dir: Path) -> Path | None:
     return report
 
 
-def _is_file_location(path: Path) -> bool:
-    """path가 기존 폴더가 아니고, 가장 가까운 기존 상위 경로가 폴더여서 파일을 만들 수 있는 위치인지 확인한다."""
+def _report_folder(path: Path) -> Path | None:
+    """리포트를 만들 가장 가까운 기존 상위 폴더를 찾는다. 파일을 만들 수 없는 위치이면 None이다."""
 
     if path.is_dir():
-        return False
+        return None
     ancestor = path.parent
     # 끊어진 심볼릭 링크는 없는 경로처럼 보이지만 그 아래에 폴더를 만들 수 없다.
     while not ancestor.exists() and not ancestor.is_symlink() and ancestor != ancestor.parent:
         ancestor = ancestor.parent
-    return ancestor.is_dir()
+    return ancestor if ancestor.is_dir() else None
+
+
+def _path_key(path: Path) -> str:
+    return str(path.resolve()).casefold()
 
 
 def _may_be_same_path(first: Path, second: Path) -> bool:
     """아직 없는 경로도 대소문자 무시 파일 시스템에서 같은 위치가 될 수 있으면 참이다."""
 
-    return _same_file(first, second) or str(first.resolve()).casefold() == str(second.resolve()).casefold()
+    return _same_file(first, second) or _path_key(first) == _path_key(second)
 
 
-def _validate_report_option(
-    parser: argparse.ArgumentParser,
-    args: argparse.Namespace,
-    report_path: Path | None,
-    output_dir: Path,
-) -> None:
-    """리포트가 원본 미디어나 입력 분석 리포트를 교체하거나 긴 작업 뒤에 쓰기 실패할 경로를 분석 전에 거부한다.
+def _validate_report_option(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """리포트는 JSON이므로 영상·오디오 확장자를 쓸 이유가 없다.
 
-    리포트는 JSON이므로 영상·오디오 확장자를 쓸 이유가 없다. 확장자로 거부하면 원본 폴더의 미디어,
-    대소문자만 다른 경로, 이번 실행에서 매칭하지 않은 미디어를 파일 시스템과 무관하게 함께 막는다.
+    확장자로 거부하면 원본 폴더의 미디어, 대소문자만 다른 경로, 이번 실행에서 매칭하지 않은 미디어를
+    파일 시스템과 무관하게 함께 막는다. 인자만으로 판정하므로 인자 오류로 끝낸다.
+    """
+
+    if args.report is not None and args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
+        parser.error("--report must not use a video or audio file extension")
+
+
+def _ensure_report_location(args: argparse.Namespace, report_path: Path | None, output_dir: Path) -> None:
+    """리포트를 쓸 수 없거나 입력 분석 리포트를 교체할 경로를 분석 전에 거부한다.
+
+    파일 시스템 상태에 따라 달라지는 검사이므로 인자 오류(2)가 아니라 실행 오류(1)로 끝낸다. 종료 코드 2는
+    부분 결과로 안내되므로, 자동화가 그 경로에 남아 있는 이전 리포트를 이번 결과로 읽을 수 있기 때문이다.
     """
 
     if report_path is None:
         return
-    if args.report is not None and args.report.suffix.casefold() in SUPPORTED_MEDIA_EXTENSIONS:
-        parser.error("--report must not use a video or audio file extension")
-    if not _is_file_location(report_path):
-        if args.report is None:
-            parser.error("default process report path must be a file path; pass a different --report")
-        parser.error("--report must be a file path")
-    # 기존 일반 파일은 원자 교체에 폴더 쓰기 권한이 필요하다. 제자리 쓰기로 대신하지 않는 이유는
-    # macOS의 /dev/fd/N처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
-    if report_path.is_file() and not os.access(report_path.parent, os.W_OK):
-        if args.report is None:
-            parser.error("default process report path must be in a writable folder; pass a different --report")
-        parser.error("--report must be in a writable folder")
+    default_path = args.report is None
+    folder = _report_folder(report_path)
+    if not is_direct_write_target(report_path):
+        if folder is None or (report_path.exists() and not report_path.is_file()):
+            if default_path:
+                raise ValueError("default process report path must be a file path; pass a different --report")
+            raise ValueError("--report must be a file path")
+        # 일반 파일은 원자 교체하므로 폴더 쓰기 권한이 필요하다. 제자리 쓰기로 대신하지 않는 이유는
+        # macOS의 /dev/fd/N처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
+        if not os.access(folder, os.W_OK):
+            if default_path:
+                raise ValueError("default process report path must be in a writable folder; pass a different --report")
+            raise ValueError("--report must be in a writable folder")
     # 분석 리포트를 이 위치에 두면 추천 process 명령의 기본 리포트가 그 입력을 덮어쓰게 되어 실행이 거부된다.
     if args.command == "analyze" and _may_be_same_path(report_path, output_dir / PROCESS_REPORT_NAME):
-        parser.error("analyze --report must not be the default process report path")
+        raise ValueError("analyze --report must not be the default process report path")
     analysis_report = getattr(args, "analysis_report", None)
     if analysis_report is None or not _same_file(analysis_report, report_path):
         return
-    if args.report is None:
-        parser.error("--analysis-report must not be the default process report path; pass a different --report")
-    parser.error("--analysis-report and --report must use different paths")
+    if default_path:
+        raise ValueError("--analysis-report must not be the default process report path; pass a different --report")
+    raise ValueError("--analysis-report and --report must use different paths")
 
 
 def _ensure_report_keeps_sources(
@@ -672,11 +684,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     render_mode = RenderMode(args.mode) if args.command == "process" else RenderMode.REPLACE
     mix_profile = MixProfile(args.mix_profile) if args.command == "process" else MixProfile.CONSERVATIVE
     _validate_process_options(parser, args, render_mode)
-    report_path = _report_path(args, output_dir)
-    _validate_report_option(parser, args, report_path, output_dir)
+    _validate_report_option(parser, args)
     audio_level_policy = _audio_level_policy(parser, args)
+    report_path = _report_path(args, output_dir)
 
     try:
+        _ensure_report_location(args, report_path, output_dir)
         _ensure_report_keeps_sources(report_path, (args.video_dir, audio_dir))
         bundle = _analysis_bundle(
             args,
