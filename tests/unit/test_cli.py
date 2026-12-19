@@ -1965,6 +1965,29 @@ def test_메인_모의_실행은_배치의_원본과_같은_파일이_되는_출
     assert {match["reason"] for match in payload["matches"]} == {"출력 경로는 원본 영상을 덮어쓸 수 없습니다."}
 
 
+def test_메인_모의_실행은_출력_이름이_겹치는_영상을_모두_오류로_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    videos = tuple(_copyable_video(Path("/video") / name) for name in ("clip.mov", "CLIP.MTS", "other.mov"))
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=videos,
+        matches=tuple(AudioMatch(video.path, 5, MatchStatus.MATCHED) for video in videos),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", "/video", "--dry-run"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert [match["status"] for match in payload["matches"]] == ["error", "error", "matched"]
+    assert [match["output"] for match in payload["matches"]] == [None, None, "/video/replace/other.mp4"]
+    assert {match["reason"] for match in payload["matches"][:2]} == {"같은 배치의 다른 영상과 출력 경로가 겹칩니다."}
+    assert [match["video_processing"]["method"] for match in payload["matches"]] == ["copy"] * 3
+
+
 def test_메인_모의_실행은_출력_경로의_폴더를_오류로_보고한다(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -173,6 +175,108 @@ def plan_output_path(
     if reason is not None:
         return _failed_match(match, reason)
     return replace(match, output_path=output_path)
+
+
+OUTPUT_COLLISION_REASON = "Output path is shared with another video in this batch"
+
+
+def _output_collision_key(path: Path) -> str:
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+
+def find_output_collisions(matches: Sequence[AudioMatch]) -> frozenset[int]:
+    """출력 경로가 다른 렌더 대상과 겹치는 매칭의 위치를 모두 돌려준다.
+
+    겹친 출력은 나중에 렌더한 결과가 먼저 렌더한 결과를 덮어쓰거나 `--overwrite` 없이 실패한다. 어느 영상을
+    남길지 자동으로 고르지 않도록 겹친 영상을 모두 오류로 남긴다. 기본 macOS 파일 시스템은 대소문자와 유니코드
+    정규화(NFC/NFD)만 다른 이름을 같은 파일로 다루므로 함께 비교한다. 대소문자를 구분하는 볼륨에서는 실제로
+    다른 파일이 되는 이름도 겹침으로 보고한다.
+    """
+
+    keys = [
+        _output_collision_key(match.output_path)
+        if match.output_path is not None and match.status is not MatchStatus.ERROR
+        else None
+        for match in matches
+    ]
+    counts = Counter(key for key in keys if key is not None)
+    return frozenset(index for index, key in enumerate(keys) if key is not None and counts[key] > 1)
+
+
+def _plan_render_targets(
+    bundle: AnalysisBundle,
+    output_dir: Path,
+    sources: SourceMediaIndex,
+    *,
+    mode: RenderMode,
+    recommended_only: bool,
+    output_prefix: str,
+    output_suffix: str,
+    video_mode: VideoMode,
+) -> tuple[tuple[AudioMatch, ...], tuple[VideoProcessingDecision | None, ...]]:
+    """렌더하지 않고 렌더 대상, 영상 처리 방식, 출력 경로를 판정한다. 출력 겹침은 판정하지 않는다."""
+
+    videos = {video.path: video for video in bundle.videos}
+    matches: list[AudioMatch] = []
+    decisions: list[VideoProcessingDecision | None] = []
+    for match in bundle.matches:
+        if not is_renderable_match(match, mode, recommended_only=recommended_only):
+            matches.append(replace(match, output_path=None))
+            decisions.append(None)
+            continue
+        video = videos.get(match.video_path)
+        if video is None:
+            matches.append(missing_render_metadata(match))
+            decisions.append(None)
+            continue
+        planned_match, decision = plan_video_processing(match, video, video_mode)
+        if decision.method is not None:
+            try:
+                planned_match = plan_output_path(
+                    planned_match,
+                    output_dir,
+                    sources,
+                    output_prefix=output_prefix,
+                    output_suffix=output_suffix,
+                )
+            except ValueError as exc:
+                planned_match = _failed_match(planned_match, str(exc))
+        matches.append(planned_match)
+        decisions.append(decision)
+    return tuple(matches), tuple(decisions)
+
+
+def plan_process_report(
+    bundle: AnalysisBundle,
+    output_dir: Path,
+    *,
+    mode: RenderMode = RenderMode.REPLACE,
+    recommended_only: bool = False,
+    output_prefix: str = "",
+    output_suffix: str = "",
+    video_mode: VideoMode = VideoMode.AUTO,
+) -> MatchReport:
+    """dry-run 결과. 렌더하지 않고 process와 같은 기준으로 렌더 대상과 출력 경로, 영상 처리 방식을 판정한다."""
+
+    matches, decisions = _plan_render_targets(
+        bundle,
+        output_dir,
+        bundle.source_index(),
+        mode=mode,
+        recommended_only=recommended_only,
+        output_prefix=output_prefix,
+        output_suffix=output_suffix,
+        video_mode=video_mode,
+    )
+    collisions = find_output_collisions(matches)
+    return MatchReport(
+        sessions=bundle.sessions,
+        matches=tuple(
+            _failed_match(match, OUTPUT_COLLISION_REASON) if index in collisions else match
+            for index, match in enumerate(matches)
+        ),
+        video_processing=decisions,
+    )
 
 
 def plan_video_processing(
@@ -435,10 +539,22 @@ class RecorderSyncPipeline:
         render_completed = 0
         progress_stage = "mix" if recommend_mix_only else "render"
         sources = bundle.source_index()
+        # 렌더를 시작하기 전에 배치 전체의 출력 겹침을 찾아, 먼저 렌더한 결과를 나중 영상이 덮어쓰지 않게 한다.
+        planned_matches, planned_decisions = _plan_render_targets(
+            bundle,
+            output_dir,
+            sources,
+            mode=mode,
+            recommended_only=recommended_only,
+            output_prefix=output_prefix,
+            output_suffix=output_suffix,
+            video_mode=video_mode,
+        )
+        collisions = find_output_collisions(planned_matches)
         if progress_callback is not None:
             progress_callback(progress_stage, 0, render_total, "")
 
-        for match in bundle.matches:
+        for index, match in enumerate(bundle.matches):
             if not is_renderable_match(match, mode, recommended_only=recommended_only):
                 processed.append(match)
                 audio_levels.append(None)
@@ -451,6 +567,11 @@ class RecorderSyncPipeline:
                 audio_levels.append(None)
                 mix_recommendations.append(None)
                 video_processing.append(None)
+            elif index in collisions:
+                processed.append(_failed_match(match, OUTPUT_COLLISION_REASON))
+                audio_levels.append(None)
+                mix_recommendations.append(None)
+                video_processing.append(planned_decisions[index])
             else:
                 result = self._process_match(match, video, sessions, output_dir, sources, options)
                 processed.append(result.match)

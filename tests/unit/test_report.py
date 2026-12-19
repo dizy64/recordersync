@@ -639,6 +639,7 @@ def test_매칭_리포트는_렌더_계획_검증_사유를_번역한다() -> No
 @pytest.mark.parametrize(
     ("reason", "translated"),
     [
+        ("Output path is shared with another video in this batch", "같은 배치의 다른 영상과 출력 경로가 겹칩니다."),
         ("Output path is an existing directory", "출력 경로에 같은 이름의 폴더가 있습니다."),
         ("Output directory must be a folder", "출력 폴더 경로에 폴더가 아닌 파일이 있습니다."),
         (

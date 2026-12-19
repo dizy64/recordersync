@@ -52,6 +52,7 @@ _KOREAN_REASONS = {
     "Match video path does not match supplied video": "매칭 영상 경로가 제공된 영상과 일치하지 않습니다.",
     "Output path must not overwrite the source video": "출력 경로는 원본 영상을 덮어쓸 수 없습니다.",
     "Output path must not overwrite source recorder audio": "출력 경로는 원본 레코더 오디오를 덮어쓸 수 없습니다.",
+    "Output path is shared with another video in this batch": "같은 배치의 다른 영상과 출력 경로가 겹칩니다.",
     "Output path is an existing directory": "출력 경로에 같은 이름의 폴더가 있습니다.",
     "Output directory must be a folder": "출력 폴더 경로에 폴더가 아닌 파일이 있습니다.",
     "FFmpeg reported success but produced no output file": (

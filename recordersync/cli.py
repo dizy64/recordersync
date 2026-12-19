@@ -17,14 +17,7 @@ from recordersync.matching import MatchOptions
 from recordersync.media import SUPPORTED_MEDIA_EXTENSIONS, is_source_media_file, opened_file_identity
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, MatchStatus
-from recordersync.pipeline import (
-    AnalysisBundle,
-    RecorderSyncPipeline,
-    is_renderable_match,
-    missing_render_metadata,
-    plan_output_path,
-    plan_video_processing,
-)
+from recordersync.pipeline import AnalysisBundle, RecorderSyncPipeline, plan_process_report
 from recordersync.recommendation import (
     RecommendationMode,
     recommend_batch_mode,
@@ -39,7 +32,7 @@ from recordersync.report import (
     format_video_processing_summary,
     is_special_file,
 )
-from recordersync.video_processing import VideoMode, VideoProcessingDecision
+from recordersync.video_processing import VideoMode
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -415,38 +408,14 @@ def _dry_run_report(
 
     if not isinstance(bundle, AnalysisBundle):
         raise TypeError("bundle must be AnalysisBundle")
-    videos = {video.path: video for video in bundle.videos}
-    sources = bundle.source_index()
-    matches: list[AudioMatch] = []
-    video_processing: list[VideoProcessingDecision | None] = []
-    for match in bundle.matches:
-        if not is_renderable_match(match, mode, recommended_only=recommended_only):
-            matches.append(replace(match, output_path=None))
-            video_processing.append(None)
-            continue
-        video = videos.get(match.video_path)
-        if video is None:
-            matches.append(missing_render_metadata(match))
-            video_processing.append(None)
-            continue
-        planned_match, decision = plan_video_processing(match, video, video_mode)
-        if decision.method is None:
-            matches.append(planned_match)
-        else:
-            matches.append(
-                plan_output_path(
-                    planned_match,
-                    output_dir,
-                    sources,
-                    output_prefix=output_prefix,
-                    output_suffix=output_suffix,
-                )
-            )
-        video_processing.append(decision)
-    return MatchReport(
-        sessions=bundle.sessions,
-        matches=tuple(matches),
-        video_processing=tuple(video_processing),
+    return plan_process_report(
+        bundle,
+        output_dir,
+        mode=mode,
+        recommended_only=recommended_only,
+        output_prefix=output_prefix,
+        output_suffix=output_suffix,
+        video_mode=video_mode,
     )
 
 
