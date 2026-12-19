@@ -1030,16 +1030,80 @@ def test_렌더러는_렌더_중_원본_폴더에_추가된_영상을_교체하�
     assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.mov", "clip.mp4"]
 
 
-def test_렌더러는_출력_폴더_자리에_파일이_있으면_영상별_오류로_거부한다(tmp_path: Path) -> None:
+@pytest.mark.parametrize("relative_output", ["clip.mp4", "nested/clip.mp4"])
+def test_렌더러는_출력_폴더나_그_상위_경로가_파일이면_영상별_오류로_거부한다(
+    tmp_path: Path,
+    relative_output: str,
+) -> None:
+    # 상위 경로가 파일이면 폴더 생성이 NotADirectoryError로 배치 전체를 멈추던 경우도 포함한다.
     blocker = tmp_path / "not-a-directory"
     blocker.write_bytes(b"file")
-    plan = RenderPlan(_video(), _session(), blocker / "clip.mp4", 0, 1, overwrite=True)
+    plan = RenderPlan(_video(), _session(), blocker / relative_output, 0, 1, overwrite=True)
     renderer = FFmpegRenderer()
 
-    with patch.object(renderer, "_run") as run, pytest.raises(FileExistsError):
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output directory must be a folder"),
+    ):
         renderer.render(plan)
 
     run.assert_not_called()
+    assert blocker.read_bytes() == b"file"
+
+
+def test_렌더러는_출력_폴더가_끊어진_심볼릭_링크이면_영상별_오류로_거부한다(tmp_path: Path) -> None:
+    # 끊어진 링크 자리에는 폴더를 만들 수 없어 폴더 생성이 FileExistsError로 실패하던 경우다.
+    link = tmp_path / "output"
+    link.symlink_to(tmp_path / "missing")
+    plan = RenderPlan(_video(), _session(), link / "nested" / "clip.mp4", 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output directory must be a folder"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert link.is_symlink()
+    assert not (tmp_path / "missing").exists()
+
+
+def test_렌더러는_출력_경로에_폴더가_있으면_덮어쓰기여도_영상별_오류로_거부한다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    output.mkdir()
+    (output / "kept.txt").write_bytes(b"kept")
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output path is an existing directory"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert (output / "kept.txt").read_bytes() == b"kept"
+
+
+def test_렌더러는_렌더_중_출력_경로에_생긴_폴더를_영상별_오류로_남긴다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        output.mkdir()
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(ValueError, match="Output path is an existing directory"),
+    ):
+        renderer.render(plan)
+
+    assert output.is_dir()
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
 
 
 def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용한다() -> None:

@@ -1060,6 +1060,20 @@ def test_파이프라인_처리는_probe에_실패한_원본도_보호_대상에
     assert unprobed.read_bytes() == b"unprobed"
 
 
+def test_파이프라인_처리는_출력_경로의_폴더를_영상별_오류로_남기고_다음_영상을_처리한다(tmp_path: Path) -> None:
+    output_dir = tmp_path / "output"
+    (output_dir / "clip.mp4").mkdir(parents=True)
+    bundle = _bundle_for(tmp_path / "video" / "clip.mov", tmp_path / "video" / "other.mov")
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, output_dir, overwrite=True)
+
+    assert [match.status for match in report.matches] == [MatchStatus.ERROR, MatchStatus.MATCHED]
+    assert report.matches[0].reason == "Output path is an existing directory"
+    assert [item.args[0].output_path for item in renderer.render.call_args_list] == [output_dir / "other.mp4"]
+    assert (output_dir / "clip.mp4").is_dir()
+
+
 def test_파이프라인_처리는_잘못된_출력_접두사를_영상별_오류로_남긴다(tmp_path: Path) -> None:
     bundle = _bundle_for(tmp_path / "clip.mov")
     renderer = MagicMock(spec=FFmpegRenderer)

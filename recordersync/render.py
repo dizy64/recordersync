@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
@@ -235,6 +236,8 @@ def validate_output_affix(value: str) -> str:
 
 
 SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
+OUTPUT_DIRECTORY_REASON = "Output path is an existing directory"
+OUTPUT_PARENT_REASON = "Output directory must be a folder"
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +280,42 @@ class SourceVideoIndex:
             output_path.suffix.casefold() in SUPPORTED_VIDEO_EXTENSIONS
             and file_identity(output_path.parent) in self.directory_ids
         )
+
+
+def output_location_reason(output_path: Path) -> str | None:
+    """렌더 결과를 output_path로 옮길 수 없는 위치이면 사유를, 아니면 None을 돌려준다.
+
+    출력 자리의 폴더는 원자 이동이 `IsADirectoryError`로, 파일인 출력 폴더나 그 상위 경로는 폴더 생성이
+    `FileExistsError`·`NotADirectoryError`로 실패해 배치 전체를 멈출 수 있으므로 렌더 전에 영상별 오류로 바꾼다.
+    출력 자리의 심볼릭 링크는 링크 자리만 교체되므로 허용한다. 권한 오류처럼 판정할 수 없는 경우는 렌더에 맡긴다.
+    """
+
+    try:
+        return OUTPUT_DIRECTORY_REASON if stat.S_ISDIR(output_path.lstat().st_mode) else None
+    except FileNotFoundError:
+        pass
+    except NotADirectoryError:
+        # 출력 폴더나 그 상위 경로 중 하나가 파일이다.
+        return OUTPUT_PARENT_REASON
+    except OSError:
+        return None
+    # 없는 출력 폴더는 렌더 전에 만든다. 끊어진 심볼릭 링크는 없는 경로처럼 보이지만 그 아래에 폴더를 만들 수 없다.
+    ancestor = output_path.parent
+    while not ancestor.exists():
+        if ancestor.is_symlink():
+            return OUTPUT_PARENT_REASON
+        if ancestor == ancestor.parent:
+            return None
+        ancestor = ancestor.parent
+    return None
+
+
+def output_target_reason(output_path: Path, sources: SourceVideoIndex) -> str | None:
+    """원본 보호를 먼저 보고, 그다음 출력 위치를 본다."""
+
+    if sources.protects(output_path):
+        return SOURCE_OVERWRITE_REASON
+    return output_location_reason(output_path)
 
 
 def resolve_output_path(
@@ -911,6 +950,12 @@ class FFmpegAudioAnalyzer:
         )
 
 
+def _raise_for_output_target(output_path: Path, sources: SourceVideoIndex) -> None:
+    reason = output_target_reason(output_path, sources)
+    if reason is not None:
+        raise ValueError(reason)
+
+
 class FFmpegRenderer:
     """임시 출력 후 원자적 교체와 libx265 폴백을 수행한다."""
 
@@ -931,8 +976,7 @@ class FFmpegRenderer:
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
         sources = SourceVideoIndex.from_paths((plan.video.path,))
-        if sources.protects(plan.output_path):
-            raise ValueError(SOURCE_OVERWRITE_REASON)
+        _raise_for_output_target(plan.output_path, sources)
         if plan.output_path.exists() and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
         plan.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1042,9 +1086,8 @@ class FFmpegRenderer:
                             "Final AAC validation failed",
                             audio_levels,
                         )
-            # 렌더 중 원본 폴더에 같은 이름의 영상이 들어왔을 수 있으므로 원자 교체 직전에 다시 확인한다.
-            if sources.protects(plan.output_path):
-                raise ValueError(SOURCE_OVERWRITE_REASON)
+            # 렌더 중 원본 폴더에 같은 이름의 영상이나 출력 자리에 폴더가 생겼을 수 있으므로 공개 직전에 다시 확인한다.
+            _raise_for_output_target(plan.output_path, sources)
             temp_output.replace(plan.output_path)
             return RenderedOutput(plan.output_path, audio_levels)
         finally:

@@ -23,7 +23,6 @@ from recordersync.mix_analysis import (
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.recommendation import RecommendationMode, recommend_mode
 from recordersync.render import (
-    SOURCE_OVERWRITE_REASON,
     AudioLevelRenderError,
     FFmpegRenderer,
     MixPolicy,
@@ -31,6 +30,7 @@ from recordersync.render import (
     RenderMode,
     SourceVideoIndex,
     build_render_plan,
+    output_target_reason,
     resolve_output_path,
 )
 from recordersync.report import MatchReport
@@ -164,11 +164,13 @@ def plan_output_path(
     """dry-run과 process가 공유하는 출력 경로 판정.
 
     출력이 원본을 교체하게 되면(같은 폴더의 clip.mov 출력과 원본 clip.mp4, 대소문자를 구분하지 않는
-    파일 시스템의 CLIP.MP4, 분석 뒤 원본 폴더에 추가된 영상 등) `--overwrite`여도 렌더 전에 오류로 남긴다.
+    파일 시스템의 CLIP.MP4, 분석 뒤 원본 폴더에 추가된 영상 등) `--overwrite`여도
+    렌더 전에 오류로 남긴다. 출력 자리의 폴더처럼 렌더 결과를 옮길 수 없는 위치도 영상별 오류로 남긴다.
     """
     output_path = resolve_output_path(match.video_path, output_dir, prefix=output_prefix, suffix=output_suffix)
-    if sources.protects(output_path):
-        return _failed_match(match, SOURCE_OVERWRITE_REASON)
+    reason = output_target_reason(output_path, sources)
+    if reason is not None:
+        return _failed_match(match, reason)
     return replace(match, output_path=output_path)
 
 
