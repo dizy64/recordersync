@@ -163,9 +163,9 @@ recordersync process /path/to/videos \
   --output-dir /path/to/output
 ```
 
-입력 파일의 size 또는 mtime이 바뀌거나 다른 영상 디렉터리에서 사용하면 실패한다. 이때 기존 결과를 강제로 사용하지 말고 `analyze --report`를 다시 실행한다. 영상 처리 판정 정보가 없는 이전 버전의 분석 리포트도 `Unsupported analysis input version`으로 거부하므로 같은 방법으로 다시 만든다. 입력 리포트와 처리 결과 `--report`에는 서로 다른 파일을 사용한다. 대소문자만 다른 경로나 하드 링크로 같은 파일을 가리켜도 거부한다. `--report`를 생략한 process가 쓰는 기본 경로 `<output dir>/recordersync-report.json`이 입력 분석 리포트이면 다른 `--report`를 지정해야 한다.
+입력 파일의 size 또는 mtime이 바뀌거나 다른 영상 디렉터리에서 사용하면 실패한다. 이때 기존 결과를 강제로 사용하지 말고 `analyze --report`를 다시 실행한다. 영상 처리 판정 정보가 없는 이전 버전의 분석 리포트도 `Unsupported analysis input version`으로 거부하므로 같은 방법으로 다시 만든다. 입력 리포트와 처리 결과 `--report`에는 서로 다른 파일을 사용한다. 대소문자만 다른 경로나 하드 링크로 같은 파일을 가리켜도 거부한다. `--report`를 생략한 process가 쓰는 기본 경로 `<output dir>/recordersync-report.json`이 입력 분석 리포트이면 다른 `--report`를 지정해야 한다. 그래서 `analyze --report`도 이 기본 처리 리포트 경로에는 저장하지 않는다.
 
-`--report`에는 영상·오디오 확장자를 쓸 수 없고, 원본 폴더의 영상·레코더 오디오와 같은 파일을 가리키는 하드 링크·심볼릭 링크도 분석 전에 거부한다. 분석 리포트를 재사용하면 리포트에 기록된 오디오 폴더도 같은 기준으로 확인한다. 리포트는 임시 파일을 완성한 뒤 원자 교체하므로 기존 리포트를 같은 경로에 다시 쓸 수 있고, 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않는다. 대상이 심볼릭 링크이면 링크가 가리키는 파일이 아니라 링크 자리를 새 리포트로 교체한다. 리포트 경로가 기존 폴더이거나 상위 경로가 파일이면 분석 전에 거부한다. `/dev/null` 같은 특수 파일은 교체하지 않고 직접 쓰므로 process의 기본 리포트를 남기지 않으려면 `--report /dev/null`을 사용할 수 있다.
+`--report`에는 영상·오디오 확장자를 쓸 수 없고, 원본 폴더의 영상·레코더 오디오와 같은 파일을 가리키는 하드 링크·심볼릭 링크도 분석 전에 거부한다. 분석 리포트를 재사용하면 리포트에 기록된 오디오 폴더도 같은 기준으로 확인한다. 리포트는 임시 파일을 완성한 뒤 원자 교체하므로 기존 리포트를 같은 경로에 다시 쓸 수 있고, 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않는다. 대상이 심볼릭 링크이면 링크가 가리키는 파일이 아니라 링크 자리를 새 리포트로 교체한다. 리포트 경로가 기존 폴더이거나, 이미 있는 가장 가까운 상위 경로가 파일이면 분석 전에 거부한다. 기본 처리 리포트 경로가 폴더인 경우도 같다. 쓰기 권한이 없는 위치는 미리 검사하지 않으므로 분석·렌더 뒤 쓰기에서 실패할 수 있다. `/dev/null` 같은 특수 파일과 쓸 수 없는 폴더에 이미 있는 리포트는 원자 교체할 수 없으므로 직접 쓴다. process의 기본 리포트를 남기지 않으려면 `--report /dev/null`을 사용할 수 있다.
 
 ```bash
 recordersync analyze /path/to/media --report-language en
@@ -368,7 +368,9 @@ esac
 | `Unsupported analysis input version` | 영상 처리 판정 정보가 없는 이전 분석 리포트. `analyze --report`를 다시 실행 |
 | `--report must not use a video or audio file extension` | 리포트 경로를 `.json`처럼 영상·오디오가 아닌 이름으로 다시 지정 |
 | `Report path must not replace source media` | 리포트 경로가 원본 영상·레코더 오디오와 같은 파일인 링크. 원본과 연결되지 않은 새 경로를 지정 |
-| `--report must be a file path` | 리포트 경로가 기존 폴더이거나 상위 경로가 파일. 파일 이름까지 포함한 경로를 지정 |
+| `--report must be a file path` | 리포트 경로가 기존 폴더이거나 이미 있는 가장 가까운 상위 경로가 파일. 파일 이름까지 포함한 경로를 지정 |
+| `default process report path must be a file path` | 출력 폴더의 `recordersync-report.json`이 폴더. 다른 `--report`를 지정 |
+| `analyze --report must not be the default process report path` | 분석 리포트를 출력 폴더의 `recordersync-report.json`에 저장하려 함. 다른 이름이나 위치를 지정 |
 | 뒤쪽 싱크가 밀림 | `tempo_ratio`, 입력 클립 길이, 조각 경계 frame padding 회귀 확인 |
 | 외부 음악이 눈에 띄게 빠르거나 느림 | 리포트의 `tempo_ratio` 확인. 0.99~1.01 밖인 이전 출력은 사용하지 말고 최신 버전으로 다시 분석·렌더 |
 | 음량 안전 처리가 error | `audio_levels`에서 합산 입력 decoder error, gain 충돌량, 최종 AAC 검증 실패를 확인. mix는 합산 입력 분석이나 최종 검증이 실패하면 출력하지 않음 |
