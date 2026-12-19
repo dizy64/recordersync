@@ -75,7 +75,6 @@ _KOREAN_REASON_PREFIXES = {
         "VideoToolbox와 libx265 FFmpeg 렌더가 모두 실패했습니다: "
     ),
     "Invalid duration: ": "영상 길이가 올바르지 않습니다: ",
-    "Invalid rotation: ": "영상 회전 정보가 올바르지 않습니다: ",
     "FFmpeg video stream copy failed: ": "원본 영상 스트림 복사에 실패했습니다: ",
 }
 
@@ -83,18 +82,18 @@ _VIDEO_DECISION_REASONS = {
     ReportLanguage.KO: {
         VideoDecisionReason.COMPATIBLE_STREAM: "원본 영상 스트림을 재인코딩 없이 복사합니다.",
         VideoDecisionReason.ENCODE_REQUESTED: "영상 재인코딩을 요청했습니다.",
-        VideoDecisionReason.UNSUPPORTED_CONTAINER: "원본 컨테이너가 MOV 또는 MP4가 아닙니다.",
-        VideoDecisionReason.UNSUPPORTED_CODEC: "원본 영상이 HEVC(hvc1) 또는 H.264(avc1)가 아닙니다.",
-        VideoDecisionReason.ROTATION_REQUIRED: "원본 영상에 화면 회전 적용이 필요합니다.",
+        VideoDecisionReason.UNSUPPORTED_CONTAINER: "원본 컨테이너가 MOV 또는 MP4로 확인되지 않습니다.",
+        VideoDecisionReason.UNSUPPORTED_CODEC: "원본 영상이 HEVC(hvc1) 또는 H.264(avc1)로 확인되지 않습니다.",
+        VideoDecisionReason.ROTATION_REQUIRED: "원본 영상에 화면 회전 또는 반전 적용이 필요합니다.",
         VideoDecisionReason.HDR_CONVERSION_REQUIRED: "원본 영상에 HDR에서 SDR로의 변환이 필요합니다.",
         VideoDecisionReason.UNSUPPORTED_COLOR: "원본 색 기준(primaries) 또는 matrix가 BT.709가 아닙니다.",
     },
     ReportLanguage.EN: {
         VideoDecisionReason.COMPATIBLE_STREAM: "The source video stream is copied without re-encoding.",
         VideoDecisionReason.ENCODE_REQUESTED: "Video re-encoding was requested.",
-        VideoDecisionReason.UNSUPPORTED_CONTAINER: "The source container is not MOV or MP4.",
-        VideoDecisionReason.UNSUPPORTED_CODEC: "The source video is not HEVC (hvc1) or H.264 (avc1).",
-        VideoDecisionReason.ROTATION_REQUIRED: "The source video requires display rotation.",
+        VideoDecisionReason.UNSUPPORTED_CONTAINER: "The source container is not identified as MOV or MP4.",
+        VideoDecisionReason.UNSUPPORTED_CODEC: "The source video is not identified as HEVC (hvc1) or H.264 (avc1).",
+        VideoDecisionReason.ROTATION_REQUIRED: "The source video requires display rotation or flip.",
         VideoDecisionReason.HDR_CONVERSION_REQUIRED: "The source video requires HDR to SDR conversion.",
         VideoDecisionReason.UNSUPPORTED_COLOR: "The source color primaries or matrix are not BT.709.",
     },

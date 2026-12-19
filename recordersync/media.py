@@ -42,7 +42,7 @@ class VideoInfo:
     container_format: str | None = None
     video_codec: str | None = None
     video_codec_tag: str | None = None
-    rotation_degrees: int = 0
+    has_display_transform: bool = False
     color_primaries: str | None = None
     color_space: str | None = None
 
@@ -55,8 +55,6 @@ class VideoInfo:
             raise ValueError("audio_channels must be > 0")
         if not self.has_audio and self.audio_channels is not None:
             raise ValueError("audio_channels requires has_audio")
-        if not 0 <= self.rotation_degrees < 360:
-            raise ValueError("rotation_degrees must be in [0, 360)")
 
     @property
     def is_portrait(self) -> bool:
@@ -113,29 +111,26 @@ def _optional_text(value: object) -> str | None:
     return str(value) if value not in (None, "") else None
 
 
-def _rotation_degrees(video_stream: dict[str, Any]) -> int:
-    """display matrix 또는 구형 rotate 태그를 0 이상 360 미만의 정수 각도로 바꾼다."""
+def _has_display_transform(video_stream: dict[str, Any]) -> bool:
+    """회전·반전처럼 화면에 표시할 때 적용할 변환이 있는지 판단한다.
 
-    raw_rotation: object = None
+    FFmpeg MOV/MP4 demuxer는 단위 행렬이 아닌 display matrix만 side data로 노출하므로
+    각도가 0인 상하 반전도 존재 여부로 잡는다. 구형 ffprobe의 rotate 태그도 함께 본다.
+    해석할 수 없는 rotate 값은 변환이 없다고 단정할 수 없으므로 변환이 있는 것으로 본다.
+    """
     side_data = video_stream.get("side_data_list")
-    if isinstance(side_data, list):
-        raw_rotation = next(
-            (
-                item["rotation"]
-                for item in side_data
-                if isinstance(item, dict) and item.get("side_data_type") == "Display Matrix" and "rotation" in item
-            ),
-            None,
-        )
+    if isinstance(side_data, list) and any(
+        isinstance(item, dict) and item.get("side_data_type") == "Display Matrix" for item in side_data
+    ):
+        return True
+    tags = video_stream.get("tags")
+    raw_rotation = tags.get("rotate") if isinstance(tags, dict) else None
     if raw_rotation is None:
-        tags = video_stream.get("tags")
-        raw_rotation = tags.get("rotate") if isinstance(tags, dict) else None
-    if raw_rotation is None:
-        return 0
+        return False
     try:
-        return round(float(str(raw_rotation))) % 360
-    except (OverflowError, ValueError) as exc:
-        raise MediaError(f"Invalid rotation: {raw_rotation!r}") from exc
+        return round(float(str(raw_rotation))) % 360 != 0
+    except OverflowError, ValueError:
+        return True
 
 
 def _positive_float(value: object, field: str) -> float:
@@ -242,7 +237,7 @@ class FFmpegTools:
             container_format=_optional_text(file_format.get("format_name")),
             video_codec=_optional_text(video_stream.get("codec_name")),
             video_codec_tag=_optional_text(video_stream.get("codec_tag_string")),
-            rotation_degrees=_rotation_degrees(video_stream),
+            has_display_transform=_has_display_transform(video_stream),
             color_primaries=_optional_text(video_stream.get("color_primaries")),
             color_space=_optional_text(video_stream.get("color_space")),
         )

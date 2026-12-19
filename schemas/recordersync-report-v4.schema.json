@@ -907,7 +907,7 @@
             "container_format",
             "video_codec",
             "video_codec_tag",
-            "rotation_degrees",
+            "has_display_transform",
             "color_primaries",
             "color_space"
           ],
@@ -943,10 +943,8 @@
             "video_codec_tag": {
               "$ref": "#/$defs/nullableString"
             },
-            "rotation_degrees": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 359
+            "has_display_transform": {
+              "type": "boolean"
             },
             "color_primaries": {
               "$ref": "#/$defs/nullableString"

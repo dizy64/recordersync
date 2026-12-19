@@ -31,7 +31,7 @@ def _video(**overrides: object) -> VideoInfo:
         container_format=_ISO_BMFF_FORMAT,
         video_codec="hevc",
         video_codec_tag="hvc1",
-        rotation_degrees=0,
+        has_display_transform=False,
         color_primaries="bt709",
         color_space="bt709",
     )
@@ -75,8 +75,7 @@ def test_자동_판정은_색_정보가_지정되지_않은_SDR을_복사한다(
         ({"video_codec_tag": "hev1"}, VideoDecisionReason.UNSUPPORTED_CODEC),
         ({"video_codec": "h264", "video_codec_tag": "avc3"}, VideoDecisionReason.UNSUPPORTED_CODEC),
         ({"video_codec": None, "video_codec_tag": None}, VideoDecisionReason.UNSUPPORTED_CODEC),
-        ({"rotation_degrees": 90}, VideoDecisionReason.ROTATION_REQUIRED),
-        ({"rotation_degrees": 270}, VideoDecisionReason.ROTATION_REQUIRED),
+        ({"has_display_transform": True}, VideoDecisionReason.ROTATION_REQUIRED),
         ({"color_transfer": "arib-std-b67"}, VideoDecisionReason.HDR_CONVERSION_REQUIRED),
         ({"color_transfer": "smpte2084"}, VideoDecisionReason.HDR_CONVERSION_REQUIRED),
         ({"color_primaries": "bt2020"}, VideoDecisionReason.UNSUPPORTED_COLOR),
@@ -94,7 +93,7 @@ def test_자동_판정은_복사할_수_없는_입력을_사유와_함께_인코
 
 
 def test_자동_판정은_여러_사유가_겹치면_컨테이너부터_결정적으로_보고한다() -> None:
-    video = _video(container_format="matroska,webm", video_codec="vp9", rotation_degrees=90)
+    video = _video(container_format="matroska,webm", video_codec="vp9", has_display_transform=True)
 
     assert decide_video_processing(video, VideoMode.AUTO).reason is VideoDecisionReason.UNSUPPORTED_CONTAINER
 
@@ -117,7 +116,7 @@ def test_복사_요청은_호환되는_입력을_복사한다() -> None:
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
-        ({"rotation_degrees": 90}, VideoDecisionReason.ROTATION_REQUIRED),
+        ({"has_display_transform": True}, VideoDecisionReason.ROTATION_REQUIRED),
         ({"color_transfer": "arib-std-b67"}, VideoDecisionReason.HDR_CONVERSION_REQUIRED),
         ({"video_codec": "prores", "video_codec_tag": "apch"}, VideoDecisionReason.UNSUPPORTED_CODEC),
     ],

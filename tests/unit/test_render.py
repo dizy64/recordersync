@@ -1085,7 +1085,7 @@ def test_렌더_계획은_기본_자동_판정으로_호환되는_원본_영상�
 
 
 def test_렌더_계획은_자동_판정에서_회전이_필요한_영상을_인코딩한다() -> None:
-    plan = _copy_plan(_copyable_video(rotation_degrees=90))
+    plan = _copy_plan(_copyable_video(has_display_transform=True))
 
     assert plan.video_processing.method is VideoMethod.ENCODE
     assert plan.video_processing.reason is VideoDecisionReason.ROTATION_REQUIRED
@@ -1110,7 +1110,7 @@ def test_렌더_계획은_복사할_수_없는_영상의_복사_요청을_거부
 def test_렌더_계획은_복사할_수_없는_영상에_복사_판정을_직접_넣으면_거부한다() -> None:
     with pytest.raises(ValueError, match="cannot be copied"):
         RenderPlan(
-            video=_copyable_video(rotation_degrees=90),
+            video=_copyable_video(has_display_transform=True),
             session=_session(),
             output_path=Path("out.mp4"),
             external_start_seconds=0,

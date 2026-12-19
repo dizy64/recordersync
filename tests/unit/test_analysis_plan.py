@@ -48,7 +48,7 @@ def _bundle(tmp_path: Path) -> AnalysisBundle:
         container_format="mov,mp4,m4a,3gp,3g2,mj2",
         video_codec="hevc",
         video_codec_tag="hvc1",
-        rotation_degrees=90,
+        has_display_transform=True,
         color_primaries="bt709",
         color_space="bt709",
     )
@@ -78,7 +78,7 @@ def test_분석_리포트는_입력_메타데이터를_검증해_번들을_복�
     assert video_payload["container_format"] == "mov,mp4,m4a,3gp,3g2,mj2"
     assert video_payload["video_codec"] == "hevc"
     assert video_payload["video_codec_tag"] == "hvc1"
-    assert video_payload["rotation_degrees"] == 90
+    assert video_payload["has_display_transform"] is True
     assert video_payload["color_primaries"] == "bt709"
     assert video_payload["color_space"] == "bt709"
     assert restored.sessions == bundle.sessions
@@ -170,7 +170,7 @@ def test_분석_리포트는_영상_복사_판정_정보가_없는_이전_계획
             "container_format",
             "video_codec",
             "video_codec_tag",
-            "rotation_degrees",
+            "has_display_transform",
             "color_primaries",
             "color_space",
         ):

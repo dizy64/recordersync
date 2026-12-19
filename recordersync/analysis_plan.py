@@ -63,7 +63,7 @@ def _video_payload(video: VideoInfo) -> dict[str, object]:
         "container_format": video.container_format,
         "video_codec": video.video_codec,
         "video_codec_tag": video.video_codec_tag,
-        "rotation_degrees": video.rotation_degrees,
+        "has_display_transform": video.has_display_transform,
         "color_primaries": video.color_primaries,
         "color_space": video.color_space,
     }
@@ -277,7 +277,7 @@ def _load_video(value: object, index: int) -> VideoInfo:
         container_format=_optional_string(payload.get("container_format"), f"{field}.container_format"),
         video_codec=_optional_string(payload.get("video_codec"), f"{field}.video_codec"),
         video_codec_tag=_optional_string(payload.get("video_codec_tag"), f"{field}.video_codec_tag"),
-        rotation_degrees=_integer(payload.get("rotation_degrees"), f"{field}.rotation_degrees"),
+        has_display_transform=_boolean(payload.get("has_display_transform"), f"{field}.has_display_transform"),
         color_primaries=_optional_string(payload.get("color_primaries"), f"{field}.color_primaries"),
         color_space=_optional_string(payload.get("color_space"), f"{field}.color_space"),
     )

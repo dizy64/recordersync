@@ -1098,7 +1098,7 @@ def test_메인_모의_실행은_실제_처리와_같은_영상_처리_판정을
 ) -> None:
     video_dir = Path("/video")
     copyable = _copyable_video(video_dir / "copy.mov")
-    rotated = _copyable_video(video_dir / "rotated.mov", rotation_degrees=90)
+    rotated = _copyable_video(video_dir / "rotated.mov", has_display_transform=True)
     bundle = AnalysisBundle(
         sessions=(),
         videos=(copyable, rotated),
@@ -1126,7 +1126,7 @@ def test_메인_모의_실행은_실제_처리와_같은_영상_처리_판정을
         "requested_mode": "copy",
         "method": None,
         "reason_code": "rotation_required",
-        "reason": "원본 영상에 화면 회전 적용이 필요합니다.",
+        "reason": "원본 영상에 화면 회전 또는 반전 적용이 필요합니다.",
     }
     assert "[영상 처리] rotated.mov | 방식: 복사 불가" in captured.err
 
@@ -1134,7 +1134,7 @@ def test_메인_모의_실행은_실제_처리와_같은_영상_처리_판정을
 def test_메인_모의_실행은_자동_판정에서_복사할_수_없는_영상을_재인코딩으로_보고한다(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    rotated = _copyable_video(Path("/video/rotated.mov"), rotation_degrees=90)
+    rotated = _copyable_video(Path("/video/rotated.mov"), has_display_transform=True)
     bundle = AnalysisBundle(
         sessions=(),
         videos=(rotated,),

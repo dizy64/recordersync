@@ -636,7 +636,7 @@ def test_처리_리포트는_영상_처리_방식과_기계_판독용_사유를_
         "requested_mode": "auto",
         "method": "encode",
         "reason_code": "rotation_required",
-        "reason": "원본 영상에 화면 회전 적용이 필요합니다.",
+        "reason": "원본 영상에 화면 회전 또는 반전 적용이 필요합니다.",
     }
     assert matches[2]["video_processing"] == {
         "requested_mode": "copy",
@@ -696,6 +696,6 @@ def test_사람용_영상_처리_요약은_방식과_사유를_표시한다() ->
 
     assert summaries == [
         "copy.mov | 방식: 원본 복사 | 사유: 원본 영상 스트림을 재인코딩 없이 복사합니다.",
-        "rotated.mov | 방식: 재인코딩 | 사유: 원본 영상에 화면 회전 적용이 필요합니다.",
+        "rotated.mov | 방식: 재인코딩 | 사유: 원본 영상에 화면 회전 또는 반전 적용이 필요합니다.",
         "hdr.mov | 방식: 복사 불가 | 사유: 원본 영상에 HDR에서 SDR로의 변환이 필요합니다.",
     ]

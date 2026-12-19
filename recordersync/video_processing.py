@@ -57,9 +57,9 @@ _BT709_OR_UNSPECIFIED = frozenset({None, "bt709", "unknown"})
 
 _COPY_UNAVAILABLE_PREFIX = "Video stream copy is not possible: "
 _COPY_FAILURE_DESCRIPTIONS = {
-    VideoDecisionReason.UNSUPPORTED_CONTAINER: "the source container is not MOV or MP4",
-    VideoDecisionReason.UNSUPPORTED_CODEC: "the source video is not HEVC (hvc1) or H.264 (avc1)",
-    VideoDecisionReason.ROTATION_REQUIRED: "the source video requires display rotation",
+    VideoDecisionReason.UNSUPPORTED_CONTAINER: "the source container is not identified as MOV or MP4",
+    VideoDecisionReason.UNSUPPORTED_CODEC: "the source video is not identified as HEVC (hvc1) or H.264 (avc1)",
+    VideoDecisionReason.ROTATION_REQUIRED: "the source video requires display rotation or flip",
     VideoDecisionReason.HDR_CONVERSION_REQUIRED: "the source video requires HDR to SDR conversion",
     VideoDecisionReason.UNSUPPORTED_COLOR: "the source color primaries or matrix are not BT.709",
 }
@@ -71,7 +71,7 @@ def _copy_blocker(video: VideoInfo) -> VideoDecisionReason | None:
         return VideoDecisionReason.UNSUPPORTED_CONTAINER
     if (video.video_codec, video.video_codec_tag) not in _COPYABLE_CODEC_TAGS:
         return VideoDecisionReason.UNSUPPORTED_CODEC
-    if video.rotation_degrees != 0:
+    if video.has_display_transform:
         return VideoDecisionReason.ROTATION_REQUIRED
     if video.color_transfer in _HDR_TRANSFERS:
         return VideoDecisionReason.HDR_CONVERSION_REQUIRED

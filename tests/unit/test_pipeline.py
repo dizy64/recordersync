@@ -910,7 +910,7 @@ def test_파이프라인_처리는_인코딩_요청을_렌더_계획에_전달�
 
 
 def test_파이프라인_복사_요청은_복사할_수_없는_영상을_렌더하지_않고_영상별_오류로_남긴다(tmp_path: Path) -> None:
-    bundle, _ = _copy_bundle(rotation_degrees=90)
+    bundle, _ = _copy_bundle(has_display_transform=True)
     renderer = MagicMock(spec=FFmpegRenderer)
     mix_analyzer = MagicMock(spec=FFmpegMixAnalyzer)
 
