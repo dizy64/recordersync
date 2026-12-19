@@ -1030,16 +1030,224 @@ def test_렌더러는_렌더_중_원본_폴더에_추가된_영상을_교체하�
     assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.mov", "clip.mp4"]
 
 
-def test_렌더러는_출력_폴더_자리에_파일이_있으면_영상별_오류로_거부한다(tmp_path: Path) -> None:
+@pytest.mark.parametrize("relative_output", ["clip.mp4", "nested/clip.mp4"])
+def test_렌더러는_출력_폴더나_그_상위_경로가_파일이면_영상별_오류로_거부한다(
+    tmp_path: Path,
+    relative_output: str,
+) -> None:
+    # 출력 폴더 자체나 그 상위 경로가 파일이면 렌더 전에 영상별 오류로 거부한다.
     blocker = tmp_path / "not-a-directory"
     blocker.write_bytes(b"file")
-    plan = RenderPlan(_video(), _session(), blocker / "clip.mp4", 0, 1, overwrite=True)
+    plan = RenderPlan(_video(), _session(), blocker / relative_output, 0, 1, overwrite=True)
     renderer = FFmpegRenderer()
 
-    with patch.object(renderer, "_run") as run, pytest.raises(FileExistsError):
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output directory must be a folder"),
+    ):
         renderer.render(plan)
 
     run.assert_not_called()
+    assert blocker.read_bytes() == b"file"
+
+
+def test_렌더러는_출력_폴더가_끊어진_심볼릭_링크이면_영상별_오류로_거부한다(tmp_path: Path) -> None:
+    # 끊어진 링크 아래에는 폴더를 만들 수 없으므로 렌더 전에 거부한다.
+    link = tmp_path / "output"
+    link.symlink_to(tmp_path / "missing")
+    plan = RenderPlan(_video(), _session(), link / "nested" / "clip.mp4", 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output directory must be a folder"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert link.is_symlink()
+    assert not (tmp_path / "missing").exists()
+
+
+def test_렌더러는_출력_경로에_폴더가_있으면_덮어쓰기여도_영상별_오류로_거부한다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    output.mkdir()
+    (output / "kept.txt").write_bytes(b"kept")
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output path is an existing directory"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert (output / "kept.txt").read_bytes() == b"kept"
+
+
+def test_렌더러는_렌더_중_출력_경로에_생긴_폴더를_영상별_오류로_남긴다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        output.mkdir()
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(ValueError, match="Output path is an existing directory"),
+    ):
+        renderer.render(plan)
+
+    assert output.is_dir()
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
+
+
+def test_렌더러는_덮어쓰기_없이_렌더_중_생긴_같은_이름의_출력을_교체하지_않는다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        output.write_bytes(b"created during render")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(FileExistsError, match="Output already exists"),
+    ):
+        renderer.render(plan)
+
+    assert output.read_bytes() == b"created during render"
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
+
+
+def test_렌더러는_덮어쓰기_없이_새_출력만_공개하고_임시_파일을_남기지_않는다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    with patch.object(renderer, "_run", side_effect=run):
+        rendered = renderer.render(plan)
+
+    assert rendered == output
+    assert output.read_bytes() == b"rendered"
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
+
+
+def test_렌더러는_덮어쓰기_없이_공개에_실패하면_차지한_출력_이름을_되돌린다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        patch.object(Path, "replace", side_effect=PermissionError("denied")),
+        pytest.raises(RenderError, match="Failed to publish output: denied"),
+    ):
+        renderer.render(plan)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_렌더러는_공개에_실패해도_이름을_차지한_뒤_다른_프로세스가_둔_출력은_지우지_않는다(tmp_path: Path) -> None:
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    original_replace = Path.replace
+
+    def replace_after_other_process(self: Path, target: Path) -> Path:
+        # 출력 이름을 차지한 뒤 공개하기 전에 다른 프로세스가 그 자리를 자기 파일로 원자 교체했다.
+        other = tmp_path / "other.mp4"
+        other.write_bytes(b"other process")
+        original_replace(other, output)
+        raise PermissionError("denied")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        patch.object(Path, "replace", replace_after_other_process),
+        pytest.raises(RenderError, match="Failed to publish output: denied"),
+    ):
+        renderer.render(plan)
+
+    assert output.read_bytes() == b"other process"
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.mp4"]
+
+
+def test_렌더러는_덮어쓰기_공개에_실패하면_영상별_렌더_오류로_남긴다(tmp_path: Path) -> None:
+    # 공개 단계의 OSError가 그대로 올라가면 배치 전체가 멈추므로 다른 렌더 실패와 같은 영상별 오류로 바꾼다.
+    output = tmp_path / "clip.mp4"
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str]) -> CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"rendered")
+        return CompletedProcess(command, 0, "", "")
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        patch.object(Path, "replace", side_effect=PermissionError("denied")),
+        pytest.raises(RenderError, match="Failed to publish output: denied"),
+    ):
+        renderer.render(plan)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_렌더러는_덮어쓰기_없이_출력_자리의_끊어진_링크를_렌더_전에_거부한다(tmp_path: Path) -> None:
+    # 끊어진 링크는 exists()가 거짓이지만 공개 단계에서 기존 출력으로 거부되므로 렌더 시간을 쓰기 전에 막는다.
+    output = tmp_path / "clip.mp4"
+    output.symlink_to(tmp_path / "missing.mp4")
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=False)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(FileExistsError, match="Output already exists"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert output.is_symlink()
+
+
+def test_렌더러는_레코더_오디오와_같은_파일인_출력을_교체하지_않는다(tmp_path: Path) -> None:
+    # 오디오 폴더의 녹음 파일이 출력 폴더의 실제 파일을 가리키는 링크이면 출력 교체로 녹음이 사라진다.
+    output = tmp_path / "out" / "clip.mp4"
+    output.parent.mkdir()
+    output.write_bytes(b"recorder audio")
+    chunk = tmp_path / "audio" / "REC001.WAV"
+    chunk.parent.mkdir()
+    chunk.symlink_to(output)
+    session = RecordingSession("session-001", (AudioChunk(chunk, 60, 48_000, 2, "pcm_s24le", None),))
+    plan = RenderPlan(_video(), session, output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="Output path must not overwrite source recorder audio"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert chunk.read_bytes() == b"recorder audio"
 
 
 def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용한다() -> None:

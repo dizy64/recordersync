@@ -636,6 +636,30 @@ def test_매칭_리포트는_렌더_계획_검증_사유를_번역한다() -> No
     ]
 
 
+@pytest.mark.parametrize(
+    ("reason", "translated"),
+    [
+        ("Output path is shared with another video in this batch", "같은 배치의 다른 영상과 출력 경로가 겹칩니다."),
+        ("Output path is an existing directory", "출력 경로에 같은 이름의 폴더가 있습니다."),
+        ("Output directory must be a folder", "출력 폴더 경로에 폴더가 아닌 파일이 있습니다."),
+        (
+            "Output path must not overwrite source recorder audio",
+            "출력 경로는 원본 레코더 오디오를 덮어쓸 수 없습니다.",
+        ),
+        ("Failed to publish output: denied", "출력 파일을 공개하지 못했습니다: denied"),
+    ],
+)
+def test_매칭_리포트는_출력_경로_거부_사유를_번역한다(reason: str, translated: str) -> None:
+    report = MatchReport(
+        sessions=(),
+        matches=(AudioMatch(Path("clip.mov"), 8, MatchStatus.ERROR, reason=reason),),
+        created_at=datetime(2026, 7, 17, tzinfo=UTC),
+    )
+
+    assert report.to_dict()["matches"][0]["reason"] == translated
+    assert report.to_dict(language=ReportLanguage.EN)["matches"][0]["reason"] == reason
+
+
 def test_매칭_리포트는_간결한_한국어_사람용_요약을_렌더링한다() -> None:
     report = MatchReport(
         sessions=(),

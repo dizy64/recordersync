@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -23,14 +25,14 @@ from recordersync.mix_analysis import (
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.recommendation import RecommendationMode, recommend_mode
 from recordersync.render import (
-    SOURCE_OVERWRITE_REASON,
     AudioLevelRenderError,
     FFmpegRenderer,
     MixPolicy,
     RenderedOutput,
     RenderMode,
-    SourceVideoIndex,
+    SourceMediaIndex,
     build_render_plan,
+    output_target_reason,
     resolve_output_path,
 )
 from recordersync.report import MatchReport
@@ -67,10 +69,11 @@ class AnalysisBundle:
             )
         )
 
-    def source_index(self) -> SourceVideoIndex:
-        """probe에 실패한 영상까지 포함한 배치 원본의 보호 기준. 호출할 때의 파일 상태를 읽는다."""
-        return SourceVideoIndex.from_paths(
-            dict.fromkeys((*(match.video_path for match in self.matches), *(video.path for video in self.videos)))
+    def source_index(self) -> SourceMediaIndex:
+        """probe에 실패한 영상과 레코더 오디오까지 포함한 배치 원본의 보호 기준. 호출할 때의 파일 상태를 읽는다."""
+        return SourceMediaIndex.from_paths(
+            dict.fromkeys((*(match.video_path for match in self.matches), *(video.path for video in self.videos))),
+            dict.fromkeys(chunk.path for session in self.sessions for chunk in session.chunks),
         )
 
 
@@ -156,7 +159,7 @@ def missing_render_metadata(match: AudioMatch) -> AudioMatch:
 def plan_output_path(
     match: AudioMatch,
     output_dir: Path,
-    sources: SourceVideoIndex,
+    sources: SourceMediaIndex,
     *,
     output_prefix: str = "",
     output_suffix: str = "",
@@ -164,12 +167,119 @@ def plan_output_path(
     """dry-run과 process가 공유하는 출력 경로 판정.
 
     출력이 원본을 교체하게 되면(같은 폴더의 clip.mov 출력과 원본 clip.mp4, 대소문자를 구분하지 않는
-    파일 시스템의 CLIP.MP4, 분석 뒤 원본 폴더에 추가된 영상 등) `--overwrite`여도 렌더 전에 오류로 남긴다.
+    파일 시스템의 CLIP.MP4, 분석 뒤 원본 폴더에 추가된 영상, 출력 자리를 가리키는 녹음 조각 등) `--overwrite`여도
+    렌더 전에 오류로 남긴다. 출력 자리의 폴더처럼 렌더 결과를 옮길 수 없는 위치도 영상별 오류로 남긴다.
     """
     output_path = resolve_output_path(match.video_path, output_dir, prefix=output_prefix, suffix=output_suffix)
-    if sources.protects(output_path):
-        return _failed_match(match, SOURCE_OVERWRITE_REASON)
+    reason = output_target_reason(output_path, sources)
+    if reason is not None:
+        return _failed_match(match, reason)
     return replace(match, output_path=output_path)
+
+
+OUTPUT_COLLISION_REASON = "Output path is shared with another video in this batch"
+
+
+def _output_collision_key(path: Path) -> str:
+    # 유니코드 표준의 정준 무대소문자 비교다. NFC 뒤 casefold만 하면 대소문자 접기가 만든 결합 문자 때문에
+    # 기본 APFS에서 같은 이름인 `\u0390`과 `\u03aa\u0301`을 다른 이름으로 본다.
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", str(path)).casefold())
+
+
+def find_output_collisions(matches: Sequence[AudioMatch]) -> frozenset[int]:
+    """출력 경로가 다른 렌더 대상과 겹치는 매칭의 위치를 모두 돌려준다.
+
+    겹친 출력은 나중에 렌더한 결과가 먼저 렌더한 결과를 덮어쓰거나 `--overwrite` 없이 실패한다. 어느 영상을
+    남길지 자동으로 고르지 않도록 겹친 영상을 모두 오류로 남긴다. 기본 macOS 파일 시스템은 대소문자와 유니코드
+    정규화(NFC/NFD)만 다른 이름을 같은 파일로 다루므로 함께 비교한다. 대소문자를 구분하는 볼륨이나 exFAT처럼
+    대소문자 접기 규칙이 다른 볼륨에서는 실제로 다른 파일이 되는 이름도 겹침으로 보고한다. HFS+가 무시하는
+    서식 문자(ZWJ 등)만 다른 이름은 비교하지 않는다.
+    """
+
+    keys = [
+        _output_collision_key(match.output_path)
+        if match.output_path is not None and match.status is not MatchStatus.ERROR
+        else None
+        for match in matches
+    ]
+    counts = Counter(key for key in keys if key is not None)
+    return frozenset(index for index, key in enumerate(keys) if key is not None and counts[key] > 1)
+
+
+def _plan_render_targets(
+    bundle: AnalysisBundle,
+    output_dir: Path,
+    sources: SourceMediaIndex,
+    *,
+    mode: RenderMode,
+    recommended_only: bool,
+    output_prefix: str,
+    output_suffix: str,
+    video_mode: VideoMode,
+) -> tuple[tuple[AudioMatch, ...], tuple[VideoProcessingDecision | None, ...]]:
+    """렌더하지 않고 렌더 대상, 영상 처리 방식, 출력 경로를 판정한다. 출력 겹침은 판정하지 않는다."""
+
+    videos = {video.path: video for video in bundle.videos}
+    matches: list[AudioMatch] = []
+    decisions: list[VideoProcessingDecision | None] = []
+    for match in bundle.matches:
+        if not is_renderable_match(match, mode, recommended_only=recommended_only):
+            matches.append(replace(match, output_path=None))
+            decisions.append(None)
+            continue
+        video = videos.get(match.video_path)
+        if video is None:
+            matches.append(missing_render_metadata(match))
+            decisions.append(None)
+            continue
+        planned_match, decision = plan_video_processing(match, video, video_mode)
+        if decision.method is not None:
+            try:
+                planned_match = plan_output_path(
+                    planned_match,
+                    output_dir,
+                    sources,
+                    output_prefix=output_prefix,
+                    output_suffix=output_suffix,
+                )
+            except ValueError as exc:
+                planned_match = _failed_match(planned_match, str(exc))
+        matches.append(planned_match)
+        decisions.append(decision)
+    return tuple(matches), tuple(decisions)
+
+
+def plan_process_report(
+    bundle: AnalysisBundle,
+    output_dir: Path,
+    *,
+    mode: RenderMode = RenderMode.REPLACE,
+    recommended_only: bool = False,
+    output_prefix: str = "",
+    output_suffix: str = "",
+    video_mode: VideoMode = VideoMode.AUTO,
+) -> MatchReport:
+    """dry-run 결과. 렌더하지 않고 process와 같은 기준으로 렌더 대상과 출력 경로, 영상 처리 방식을 판정한다."""
+
+    matches, decisions = _plan_render_targets(
+        bundle,
+        output_dir,
+        bundle.source_index(),
+        mode=mode,
+        recommended_only=recommended_only,
+        output_prefix=output_prefix,
+        output_suffix=output_suffix,
+        video_mode=video_mode,
+    )
+    collisions = find_output_collisions(matches)
+    return MatchReport(
+        sessions=bundle.sessions,
+        matches=tuple(
+            _failed_match(match, OUTPUT_COLLISION_REASON) if index in collisions else match
+            for index, match in enumerate(matches)
+        ),
+        video_processing=decisions,
+    )
 
 
 def plan_video_processing(
@@ -307,7 +417,7 @@ class RecorderSyncPipeline:
         video: VideoInfo,
         sessions: dict[str, RecordingSession],
         output_dir: Path,
-        sources: SourceVideoIndex,
+        sources: SourceMediaIndex,
         options: _ProcessOptions,
     ) -> _ProcessedMatch:
         planned_match, video_processing = plan_video_processing(match, video, options.video_mode)
@@ -432,10 +542,22 @@ class RecorderSyncPipeline:
         render_completed = 0
         progress_stage = "mix" if recommend_mix_only else "render"
         sources = bundle.source_index()
+        # 렌더를 시작하기 전에 배치 전체의 출력 겹침을 찾아, 먼저 렌더한 결과를 나중 영상이 덮어쓰지 않게 한다.
+        planned_matches, planned_decisions = _plan_render_targets(
+            bundle,
+            output_dir,
+            sources,
+            mode=mode,
+            recommended_only=recommended_only,
+            output_prefix=output_prefix,
+            output_suffix=output_suffix,
+            video_mode=video_mode,
+        )
+        collisions = find_output_collisions(planned_matches)
         if progress_callback is not None:
             progress_callback(progress_stage, 0, render_total, "")
 
-        for match in bundle.matches:
+        for index, match in enumerate(bundle.matches):
             if not is_renderable_match(match, mode, recommended_only=recommended_only):
                 processed.append(match)
                 audio_levels.append(None)
@@ -448,6 +570,11 @@ class RecorderSyncPipeline:
                 audio_levels.append(None)
                 mix_recommendations.append(None)
                 video_processing.append(None)
+            elif index in collisions:
+                processed.append(_failed_match(match, OUTPUT_COLLISION_REASON))
+                audio_levels.append(None)
+                mix_recommendations.append(None)
+                video_processing.append(planned_decisions[index])
             else:
                 result = self._process_match(match, video, sessions, output_dir, sources, options)
                 processed.append(result.match)
