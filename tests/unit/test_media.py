@@ -198,16 +198,20 @@ def test_영상_분석은_입력_시작_기준_카메라_오디오_시작_시각
 
 
 @pytest.mark.parametrize(
-    ("video_start", "audio_start", "accepted"),
+    ("container_start", "video_start", "audio_start", "accepted"),
     [
         # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝(0+6초) 뒤에 시작한 오디오도 그 안에 있다.
-        ("0.000000", "8.000000", False),
-        ("0.000000", "6.000000", False),
-        ("1.000000", "6.500000", True),
+        ("0.000000", "0.000000", "8.000000", False),
+        ("0.000000", "0.000000", "6.000000", False),
+        ("0.000000", "1.000000", "6.500000", True),
+        # MPEG-TS처럼 컨테이너가 0이 아닌 시각에서 시작하면 영상 끝도 컨테이너 시작 기준으로 잰다.
+        ("1.400000", "1.400000", "7.400000", False),
+        ("1.400000", "1.400000", "7.390000", True),
     ],
 )
 def test_영상_분석은_마지막_영상_프레임_뒤에_시작하는_카메라_오디오를_거부한다(
     tmp_path: Path,
+    container_start: str,
     video_start: str,
     audio_start: str,
     accepted: bool,
@@ -215,7 +219,7 @@ def test_영상_분석은_마지막_영상_프레임_뒤에_시작하는_카메�
     video = tmp_path / "clip.mov"
     video.touch()
     payload = {
-        "format": {"duration": "14", "start_time": "0.000000"},
+        "format": {"duration": "14", "start_time": container_start},
         "streams": [
             {"codec_type": "video", "width": 64, "height": 64, "start_time": video_start, "duration": "6.000000"},
             {"codec_type": "audio", "channels": 2, "start_time": audio_start},
@@ -225,7 +229,8 @@ def test_영상_분석은_마지막_영상_프레임_뒤에_시작하는_카메�
 
     with patch("recordersync.media.subprocess.run", return_value=completed):
         if accepted:
-            assert FFmpegTools().probe_video(video).audio_start_seconds == pytest.approx(float(audio_start))
+            info = FFmpegTools().probe_video(video)
+            assert info.audio_start_seconds == pytest.approx(float(audio_start) - float(container_start))
         else:
             with pytest.raises(MediaError, match="Camera audio starts after the last video frame"):
                 FFmpegTools().probe_video(video)

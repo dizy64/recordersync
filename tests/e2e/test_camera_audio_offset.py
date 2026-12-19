@@ -19,7 +19,8 @@ from .conftest import probe_media, probe_video_timestamps, run_command
 pytestmark = pytest.mark.e2e
 
 # 매칭은 50ms 격자로 시작점을 찾으므로 합성 원본의 실제 오프셋을 격자 위에 둔다.
-# AAC는 priming 샘플만큼 첫 샘플이 앞당겨져 격자를 벗어나므로 카메라 오디오는 PCM으로 담는다.
+# AAC는 priming 샘플만큼 첫 샘플이 앞당겨져 격자를 벗어나므로 카메라 오디오는 PCM으로 담고, AAC 원본은
+# priming만큼 늦춰 격자에 맞춘다.
 _AUDIO_DELAY_SECONDS = 0.5
 _RECORDER_CLICK_SECONDS = 5.0
 _FLASH_SECONDS = 2.0
