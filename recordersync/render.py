@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -234,19 +234,32 @@ def validate_output_affix(value: str) -> str:
     return value
 
 
+SOURCE_OVERWRITE_REASON = "Output path must not overwrite the source video"
+
+
 def _is_same_file(output_path: Path, source_path: Path) -> bool:
     """경로 문자열이 달라도 같은 파일을 가리키면 원본으로 본다.
 
     macOS 기본 APFS처럼 대소문자를 구분하지 않는 파일 시스템에서는 `CLIP.MP4`와
     `CLIP.mp4`가 같은 파일이지만 `Path.resolve()`는 서로 다른 경로를 반환한다.
-    하드 링크도 같은 이유로 resolve 비교만으로는 막을 수 없다.
+    하드 링크도 같은 이유로 resolve 비교만으로는 막을 수 없다. 아직 없는 출력은
+    기존 원본일 수 없으므로 파일 정보를 조회하지 않는다.
     """
     if output_path.resolve() == source_path.resolve():
         return True
+    if not output_path.exists():
+        return False
     try:
         return output_path.samefile(source_path)
     except FileNotFoundError:
         return False
+
+
+def output_overwrites_source(output_path: Path, source_paths: Iterable[Path]) -> bool:
+    """출력 경로가 배치의 어떤 원본 영상과 같은 파일인지 확인한다."""
+    if not output_path.exists():
+        return False
+    return any(_is_same_file(output_path, source_path) for source_path in source_paths)
 
 
 def resolve_output_path(
@@ -901,7 +914,7 @@ class FFmpegRenderer:
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
         if _is_same_file(plan.output_path, plan.video.path):
-            raise ValueError("Output path must not overwrite the source video")
+            raise ValueError(SOURCE_OVERWRITE_REASON)
         if plan.output_path.exists() and not plan.overwrite:
             raise FileExistsError(f"Output already exists: {plan.output_path}")
         plan.output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -1151,3 +1151,30 @@ def test_메인_모의_실행은_자동_판정에서_복사할_수_없는_영상
     assert payload["matches"][0]["output"] == "/video/replace/rotated.mp4"
     assert payload["matches"][0]["video_processing"]["method"] == "encode"
     assert payload["matches"][0]["video_processing"]["reason_code"] == "rotation_required"
+
+
+def test_메인_모의_실행은_배치의_원본과_같은_파일이_되는_출력을_오류로_보고한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mov = tmp_path / "clip.mov"
+    mp4 = tmp_path / "clip.mp4"
+    mov.write_bytes(b"mov")
+    mp4.write_bytes(b"mp4")
+    videos = (_copyable_video(mov), _copyable_video(mp4))
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=videos,
+        matches=tuple(AudioMatch(video.path, 5, MatchStatus.MATCHED) for video in videos),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), "--dry-run", "--output-dir", str(tmp_path), "--overwrite"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert [match["status"] for match in payload["matches"]] == ["error", "error"]
+    assert [match["output"] for match in payload["matches"]] == [None, None]
+    assert {match["reason"] for match in payload["matches"]} == {"출력 경로는 원본 영상을 덮어쓸 수 없습니다."}

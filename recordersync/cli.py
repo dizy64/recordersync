@@ -18,13 +18,14 @@ from recordersync.pipeline import (
     AnalysisBundle,
     RecorderSyncPipeline,
     is_renderable_match,
+    plan_output_path,
     plan_video_processing,
 )
 from recordersync.recommendation import (
     RecommendationMode,
     recommend_batch_mode,
 )
-from recordersync.render import RenderMode, resolve_output_path, validate_output_affix
+from recordersync.render import RenderMode, validate_output_affix
 from recordersync.report import (
     MatchReport,
     ReportLanguage,
@@ -414,8 +415,15 @@ def _dry_run_report(
         if decision is not None and decision.method is None:
             matches.append(planned_match)
         else:
-            output_path = resolve_output_path(match.video_path, output_dir, prefix=output_prefix, suffix=output_suffix)
-            matches.append(replace(planned_match, output_path=output_path))
+            matches.append(
+                plan_output_path(
+                    planned_match,
+                    output_dir,
+                    bundle.source_paths,
+                    output_prefix=output_prefix,
+                    output_suffix=output_suffix,
+                )
+            )
         video_processing.append(decision)
     return MatchReport(
         sessions=bundle.sessions,

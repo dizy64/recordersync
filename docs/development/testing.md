@@ -76,6 +76,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 기존 출력이 `--overwrite` 없이 보존되는가
 - 기본 출력명에 자동 suffix가 없고 명시한 prefix/suffix만 적용되는가
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
+- 출력이 하드 링크·대소문자 차이·같은 배치의 다른 원본과 같은 파일이 되면 dry-run과 process 모두 렌더 전에 오류로 남기는가
 - 가로·세로 입력 모두 고정 scale/pad/crop/overlay 없이 원본 표시 해상도를 유지하는가
 - 고정 `-r` 없이 `-fps_mode:v passthrough`로 원본 프레임 타임스탬프를 유지하는가
 - `--video-mode auto`가 MOV/MP4, `hvc1`·`avc1`, display matrix 없음, SDR, BT.709 또는 미지정 색 기준인 영상만 복사하고 차단 사유를 정해진 순서로 고르는가

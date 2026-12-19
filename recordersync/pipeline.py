@@ -23,12 +23,15 @@ from recordersync.mix_analysis import (
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.recommendation import RecommendationMode, recommend_mode
 from recordersync.render import (
+    SOURCE_OVERWRITE_REASON,
     AudioLevelRenderError,
     FFmpegRenderer,
     MixPolicy,
     RenderedOutput,
     RenderMode,
     build_render_plan,
+    output_overwrites_source,
+    resolve_output_path,
 )
 from recordersync.report import MatchReport
 from recordersync.sessions import group_recording_sessions
@@ -51,6 +54,13 @@ class AnalysisBundle:
 
     def report(self) -> MatchReport:
         return MatchReport(sessions=self.sessions, matches=self.matches)
+
+    @property
+    def source_paths(self) -> tuple[Path, ...]:
+        """probe에 실패한 영상까지 포함한 배치의 모든 원본 영상 경로."""
+        return tuple(
+            dict.fromkeys((*(match.video_path for match in self.matches), *(video.path for video in self.videos)))
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +128,26 @@ def is_renderable_match(
     if match.status is not MatchStatus.PARTIAL or mode is not RenderMode.FALLBACK:
         return False
     return not recommended_only or recommend_mode(match).mode is RecommendationMode.FALLBACK
+
+
+def plan_output_path(
+    match: AudioMatch,
+    output_dir: Path,
+    source_paths: tuple[Path, ...],
+    *,
+    output_prefix: str = "",
+    output_suffix: str = "",
+) -> AudioMatch:
+    """dry-run과 process가 공유하는 출력 경로 판정.
+
+    출력이 배치의 다른 원본과 같은 파일이 되면(같은 폴더의 clip.mov 출력과 원본 clip.mp4,
+    대소문자를 구분하지 않는 파일 시스템의 CLIP.MP4 등) `--overwrite`여도 그 원본을
+    덮어쓰지 않도록 렌더 전에 오류로 남긴다.
+    """
+    output_path = resolve_output_path(match.video_path, output_dir, prefix=output_prefix, suffix=output_suffix)
+    if output_overwrites_source(output_path, source_paths):
+        return _failed_match(match, SOURCE_OVERWRITE_REASON)
+    return replace(match, output_path=output_path)
 
 
 def plan_video_processing(
@@ -254,10 +284,20 @@ class RecorderSyncPipeline:
         video: VideoInfo,
         sessions: dict[str, RecordingSession],
         output_dir: Path,
+        source_paths: tuple[Path, ...],
         options: _ProcessOptions,
     ) -> _ProcessedMatch:
         planned_match, video_processing = plan_video_processing(match, video, options.video_mode)
         if video_processing.method is None:
+            return _ProcessedMatch(planned_match, video_processing=video_processing)
+        planned_match = plan_output_path(
+            match,
+            output_dir,
+            source_paths,
+            output_prefix=options.output_prefix,
+            output_suffix=options.output_suffix,
+        )
+        if planned_match.status is MatchStatus.ERROR:
             return _ProcessedMatch(planned_match, video_processing=video_processing)
         recommendation: MixRecommendation | None = None
         try:
@@ -385,7 +425,7 @@ class RecorderSyncPipeline:
                 mix_recommendations.append(None)
                 video_processing.append(None)
             else:
-                result = self._process_match(match, video, sessions, output_dir, options)
+                result = self._process_match(match, video, sessions, output_dir, bundle.source_paths, options)
                 processed.append(result.match)
                 audio_levels.append(result.audio_levels)
                 mix_recommendations.append(result.mix_recommendation)

@@ -181,7 +181,7 @@ uv run recordersync process ~/Videos/day1 \
 
 ### 5. 결과 확인
 
-기본 출력 위치는 `VIDEO_DIR/replace`이고 기본 리포트는 그 안의 `recordersync-report.json`입니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며 출력 경로를 원본 MP4와 같게 지정하면 항상 거부합니다.
+기본 출력 위치는 `VIDEO_DIR/replace`이고 기본 리포트는 그 안의 `recordersync-report.json`입니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며, 출력 경로가 입력 원본 영상과 같은 파일이 되면 항상 거부합니다.
 
 ```text
 ~/Capture/day1/replace/
@@ -210,7 +210,7 @@ uv run recordersync process ~/Videos/day1 \
 7. 전체 일치는 `replace`, 안전 기준을 추가로 통과한 부분 일치는 `fallback`을 추천합니다. 추천은 안내일 뿐 처리 모드를 자동으로 선택하거나 영상을 생성하지 않습니다.
 8. 승인된 영상은 AAC MP4로 출력합니다. 호환되는 원본 영상 스트림은 재인코딩 없이 복사하고, 그 외에는 원본 표시 해상도, 가로·세로 방향, 프레임 타임스탬프를 유지한 HEVC 10-bit로 인코딩합니다. 스마트폰 회전 메타데이터는 인코딩 시 화면 방향으로 적용하며 VFR도 보존합니다.
 
-기본 출력 이름은 `replace/<원본명>.mp4`입니다. 접두사·접미사가 필요할 때만 `--output-prefix`와 `--output-suffix`를 지정합니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며, 출력 경로를 원본 MP4와 같게 지정하면 overwrite 여부와 관계없이 거부합니다.
+기본 출력 이름은 `replace/<원본명>.mp4`입니다. 접두사·접미사가 필요할 때만 `--output-prefix`와 `--output-suffix`를 지정합니다. 기존 출력은 `--overwrite` 없이는 덮어쓰지 않으며, 출력 경로가 입력 원본 영상과 같은 파일이 되면 overwrite 여부와 관계없이 거부합니다. 같은 폴더의 `clip.mov` 출력이 원본 `clip.mp4`를 가리키는 경우나 대소문자만 다른 경로도 포함합니다.
 
 ### 매칭 상태
 

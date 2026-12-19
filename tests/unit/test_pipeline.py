@@ -961,3 +961,29 @@ def test_영상_처리_계획은_dry_run과_실제_처리가_공유하는_판정
     assert copy_decision.method is None
     assert copy_match.status is MatchStatus.ERROR
     assert copy_match.reason == copy_unavailable_message(VideoDecisionReason.HDR_CONVERSION_REQUIRED)
+
+
+def test_파이프라인_처리는_배치의_다른_원본과_같은_파일이_되는_출력을_렌더하지_않는다(tmp_path: Path) -> None:
+    # clip.mov의 출력 clip.mp4가 같은 폴더에 있는 다른 원본 clip.mp4를 가리키는 경우다.
+    mov = tmp_path / "clip.mov"
+    mp4 = tmp_path / "clip.mp4"
+    mov.write_bytes(b"mov")
+    mp4.write_bytes(b"mp4")
+    template, _ = _copy_bundle()
+    videos = (replace(template.videos[0], path=mov), replace(template.videos[0], path=mp4))
+    bundle = AnalysisBundle(
+        sessions=template.sessions,
+        videos=videos,
+        matches=tuple(
+            AudioMatch(video.path, 5, MatchStatus.MATCHED, session_id="session-001", external_start_seconds=3)
+            for video in videos
+        ),
+    )
+    renderer = MagicMock(spec=FFmpegRenderer)
+
+    report = RecorderSyncPipeline(renderer=renderer).process(bundle, tmp_path, overwrite=True)
+
+    renderer.render.assert_not_called()
+    assert [match.status for match in report.matches] == [MatchStatus.ERROR, MatchStatus.ERROR]
+    assert {match.reason for match in report.matches} == {"Output path must not overwrite the source video"}
+    assert (mov.read_bytes(), mp4.read_bytes()) == (b"mov", b"mp4")

@@ -971,6 +971,37 @@ def test_렌더러는_다른_경로로_보이는_같은_원본_파일도_덮어�
     assert source.read_bytes() == b"source"
 
 
+def test_렌더러는_대소문자만_다른_원본_경로를_덮어쓰지_않는다(tmp_path: Path) -> None:
+    source = tmp_path / "CLIP.MP4"
+    source.write_bytes(b"source")
+    output = tmp_path / "CLIP.mp4"
+    if not output.exists():
+        pytest.skip("대소문자를 구분하는 파일 시스템에서는 서로 다른 파일이다")
+    plan = RenderPlan(replace(_video(), path=source), _session(), output, 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with (
+        patch.object(renderer, "_run") as run,
+        pytest.raises(ValueError, match="source video"),
+    ):
+        renderer.render(plan)
+
+    run.assert_not_called()
+    assert source.read_bytes() == b"source"
+
+
+def test_렌더러는_출력_폴더_자리에_파일이_있으면_영상별_오류로_거부한다(tmp_path: Path) -> None:
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_bytes(b"file")
+    plan = RenderPlan(_video(), _session(), blocker / "clip.mp4", 0, 1, overwrite=True)
+    renderer = FFmpegRenderer()
+
+    with patch.object(renderer, "_run") as run, pytest.raises(FileExistsError):
+        renderer.render(plan)
+
+    run.assert_not_called()
+
+
 def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용한다() -> None:
     second_session = RecordingSession(
         "session-002",
