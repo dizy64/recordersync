@@ -18,8 +18,14 @@ from recordersync.recommendation import (
     RecommendationReason,
     recommend_mode,
 )
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoProcessingDecision,
+    copy_unavailable_message,
+)
 
-REPORT_VERSION = 3
+REPORT_VERSION = 4
 
 
 class ReportLanguage(StrEnum):
@@ -69,7 +75,45 @@ _KOREAN_REASON_PREFIXES = {
         "VideoToolbox와 libx265 FFmpeg 렌더가 모두 실패했습니다: "
     ),
     "Invalid duration: ": "영상 길이가 올바르지 않습니다: ",
+    "Invalid rotation: ": "영상 회전 정보가 올바르지 않습니다: ",
+    "FFmpeg video stream copy failed: ": "원본 영상 스트림 복사에 실패했습니다: ",
 }
+
+_VIDEO_DECISION_REASONS = {
+    ReportLanguage.KO: {
+        VideoDecisionReason.COMPATIBLE_STREAM: "원본 영상 스트림을 재인코딩 없이 복사합니다.",
+        VideoDecisionReason.ENCODE_REQUESTED: "영상 재인코딩을 요청했습니다.",
+        VideoDecisionReason.UNSUPPORTED_CONTAINER: "원본 컨테이너가 MOV 또는 MP4가 아닙니다.",
+        VideoDecisionReason.UNSUPPORTED_CODEC: "원본 영상이 HEVC(hvc1) 또는 H.264(avc1)가 아닙니다.",
+        VideoDecisionReason.ROTATION_REQUIRED: "원본 영상에 화면 회전 적용이 필요합니다.",
+        VideoDecisionReason.HDR_CONVERSION_REQUIRED: "원본 영상에 HDR에서 SDR로의 변환이 필요합니다.",
+        VideoDecisionReason.UNSUPPORTED_COLOR: "원본 색 기준(primaries) 또는 matrix가 BT.709가 아닙니다.",
+    },
+    ReportLanguage.EN: {
+        VideoDecisionReason.COMPATIBLE_STREAM: "The source video stream is copied without re-encoding.",
+        VideoDecisionReason.ENCODE_REQUESTED: "Video re-encoding was requested.",
+        VideoDecisionReason.UNSUPPORTED_CONTAINER: "The source container is not MOV or MP4.",
+        VideoDecisionReason.UNSUPPORTED_CODEC: "The source video is not HEVC (hvc1) or H.264 (avc1).",
+        VideoDecisionReason.ROTATION_REQUIRED: "The source video requires display rotation.",
+        VideoDecisionReason.HDR_CONVERSION_REQUIRED: "The source video requires HDR to SDR conversion.",
+        VideoDecisionReason.UNSUPPORTED_COLOR: "The source color primaries or matrix are not BT.709.",
+    },
+}
+_COPY_FAILURE_REASONS = (
+    VideoDecisionReason.UNSUPPORTED_CONTAINER,
+    VideoDecisionReason.UNSUPPORTED_CODEC,
+    VideoDecisionReason.ROTATION_REQUIRED,
+    VideoDecisionReason.HDR_CONVERSION_REQUIRED,
+    VideoDecisionReason.UNSUPPORTED_COLOR,
+)
+_KOREAN_REASONS.update(
+    {
+        copy_unavailable_message(reason): (
+            f"원본 영상 스트림을 복사할 수 없습니다. {_VIDEO_DECISION_REASONS[ReportLanguage.KO][reason]}"
+        )
+        for reason in _COPY_FAILURE_REASONS
+    }
+)
 
 _RECOMMENDATION_REASONS = {
     ReportLanguage.KO: {
@@ -212,11 +256,24 @@ def _mix_recommendation_payload(recommendation: MixRecommendation) -> dict[str, 
     }
 
 
+def _video_processing_payload(
+    decision: VideoProcessingDecision,
+    language: ReportLanguage,
+) -> dict[str, object]:
+    return {
+        "requested_mode": decision.requested_mode.value,
+        "method": decision.method.value if decision.method is not None else None,
+        "reason_code": decision.reason.value,
+        "reason": _VIDEO_DECISION_REASONS[language][decision.reason],
+    }
+
+
 def _match_payload(
     match: AudioMatch,
     language: ReportLanguage,
     audio_levels: AudioLevelReport | None = None,
     mix_recommendation: MixRecommendation | None = None,
+    video_processing: VideoProcessingDecision | None = None,
 ) -> dict[str, object]:
     recommendation = recommend_mode(match)
     payload: dict[str, object] = {
@@ -253,7 +310,20 @@ def _match_payload(
         payload["audio_levels"] = _audio_level_payload(audio_levels)
     if mix_recommendation is not None:
         payload["mix_recommendation"] = _mix_recommendation_payload(mix_recommendation)
+    if video_processing is not None:
+        payload["video_processing"] = _video_processing_payload(video_processing, language)
     return payload
+
+
+def format_video_processing_summary(
+    match: AudioMatch,
+    decision: VideoProcessingDecision,
+) -> str:
+    """CLI stderr에 표시할 영상별 처리 방식 한 줄 요약."""
+
+    method = {VideoMethod.COPY: "원본 복사", VideoMethod.ENCODE: "재인코딩", None: "복사 불가"}[decision.method]
+    reason = _VIDEO_DECISION_REASONS[ReportLanguage.KO][decision.reason]
+    return f"{match.video_path.name} | 방식: {method} | 사유: {reason}"
 
 
 def format_audio_level_summary(
@@ -323,12 +393,15 @@ class MatchReport:
     include_recommended_command: bool = False
     audio_levels: tuple[AudioLevelReport | None, ...] = ()
     mix_recommendations: tuple[MixRecommendation | None, ...] = ()
+    video_processing: tuple[VideoProcessingDecision | None, ...] = ()
 
     def __post_init__(self) -> None:
         if self.audio_levels and len(self.audio_levels) != len(self.matches):
             raise ValueError("audio_levels must be empty or align with matches")
         if self.mix_recommendations and len(self.mix_recommendations) != len(self.matches):
             raise ValueError("mix_recommendations must be empty or align with matches")
+        if self.video_processing and len(self.video_processing) != len(self.matches):
+            raise ValueError("video_processing must be empty or align with matches")
 
     def _summary(self) -> dict[str, int]:
         return {
@@ -343,6 +416,7 @@ class MatchReport:
     def to_dict(self, *, language: ReportLanguage = ReportLanguage.KO) -> dict[str, object]:
         audio_levels = self.audio_levels or (None,) * len(self.matches)
         mix_recommendations = self.mix_recommendations or (None,) * len(self.matches)
+        video_processing = self.video_processing or (None,) * len(self.matches)
         payload: dict[str, object] = {
             "version": REPORT_VERSION,
             "language": language.value,
@@ -357,11 +431,18 @@ class MatchReport:
                 for session in self.sessions
             ],
             "matches": [
-                _match_payload(match, language, match_audio_levels, match_mix_recommendation)
-                for match, match_audio_levels, match_mix_recommendation in zip(
+                _match_payload(
+                    match,
+                    language,
+                    match_audio_levels,
+                    match_mix_recommendation,
+                    match_video_processing,
+                )
+                for match, match_audio_levels, match_mix_recommendation, match_video_processing in zip(
                     self.matches,
                     audio_levels,
                     mix_recommendations,
+                    video_processing,
                     strict=True,
                 )
             ],

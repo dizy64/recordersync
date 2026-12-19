@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,10 +13,17 @@ import pytest
 
 from recordersync.audio_levels import OutputChannelLayout
 from recordersync.cli import build_parser, main
+from recordersync.media import VideoInfo
 from recordersync.mix_analysis import MixProfile
 from recordersync.models import AudioMatch, AudioMatchSegment, MatchStatus
 from recordersync.pipeline import AnalysisBundle
 from recordersync.report import MatchReport
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
+)
 
 
 def test_모든_공개_CLI_인자는_도움말을_제공한다() -> None:
@@ -1012,3 +1020,134 @@ def test_메인은_치명적인_검증_오류를_보고한다(capsys: pytest.Cap
 
     assert exit_code == 1
     assert "bad input" in capsys.readouterr().err
+
+
+def _copyable_video(path: Path, **overrides: object) -> VideoInfo:
+    video = VideoInfo(
+        path,
+        5,
+        3840,
+        2160,
+        True,
+        color_transfer="bt709",
+        audio_channels=2,
+        container_format="mov,mp4,m4a,3gp,3g2,mj2",
+        video_codec="hevc",
+        video_codec_tag="hvc1",
+        color_primaries="bt709",
+        color_space="bt709",
+    )
+    return replace(video, **overrides)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [([], VideoMode.AUTO), (["--video-mode", "copy"], VideoMode.COPY), (["--video-mode", "encode"], VideoMode.ENCODE)],
+)
+def test_메인_처리는_영상_처리_방식을_기본_auto로_파이프라인에_전달한다(
+    tmp_path: Path,
+    arguments: list[str],
+    expected: VideoMode,
+) -> None:
+    bundle = AnalysisBundle(sessions=(), videos=(), matches=(AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+    pipeline.process.return_value = MatchReport(sessions=(), matches=bundle.matches)
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(tmp_path), *arguments])
+
+    assert exit_code == 0
+    assert pipeline.process.call_args.kwargs["video_mode"] is expected
+
+
+def test_분석_CLI는_영상_처리_방식_옵션을_받지_않는다(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["analyze", "/video", "--video-mode", "copy"])
+
+    assert exit_info.value.code == 2
+    assert "--video-mode" in capsys.readouterr().err
+
+
+def test_메인_처리는_영상별_처리_방식을_stderr에_요약한다(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    match = AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED, output_path=tmp_path / "clip.mp4")
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle(sessions=(), videos=(), matches=(match,))
+    pipeline.process.return_value = MatchReport(
+        sessions=(),
+        matches=(match,),
+        video_processing=(
+            VideoProcessingDecision(VideoMode.AUTO, VideoMethod.COPY, VideoDecisionReason.COMPATIBLE_STREAM),
+        ),
+    )
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        main(["process", str(tmp_path)])
+
+    captured = capsys.readouterr()
+    assert "[영상 처리] clip.mov | 방식: 원본 복사 | 사유: 원본 영상 스트림을 재인코딩 없이 복사합니다." in captured.err
+    payload = json.loads(captured.out)
+    assert payload["matches"][0]["video_processing"]["method"] == "copy"
+
+
+def test_메인_모의_실행은_실제_처리와_같은_영상_처리_판정을_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video_dir = Path("/video")
+    copyable = _copyable_video(video_dir / "copy.mov")
+    rotated = _copyable_video(video_dir / "rotated.mov", rotation_degrees=90)
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=(copyable, rotated),
+        matches=(
+            AudioMatch(copyable.path, 5, MatchStatus.MATCHED),
+            AudioMatch(rotated.path, 5, MatchStatus.MATCHED),
+        ),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", str(video_dir), "--dry-run", "--video-mode", "copy"])
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    copied, rejected = payload["matches"]
+    assert exit_code == 2
+    pipeline.process.assert_not_called()
+    assert copied["output"] == "/video/replace/copy.mp4"
+    assert copied["video_processing"]["method"] == "copy"
+    assert rejected["status"] == "error"
+    assert rejected["output"] is None
+    assert rejected["video_processing"] == {
+        "requested_mode": "copy",
+        "method": None,
+        "reason_code": "rotation_required",
+        "reason": "원본 영상에 화면 회전 적용이 필요합니다.",
+    }
+    assert "[영상 처리] rotated.mov | 방식: 복사 불가" in captured.err
+
+
+def test_메인_모의_실행은_자동_판정에서_복사할_수_없는_영상을_재인코딩으로_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rotated = _copyable_video(Path("/video/rotated.mov"), rotation_degrees=90)
+    bundle = AnalysisBundle(
+        sessions=(),
+        videos=(rotated,),
+        matches=(AudioMatch(rotated.path, 5, MatchStatus.MATCHED),),
+    )
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", "/video", "--dry-run"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["matches"][0]["output"] == "/video/replace/rotated.mp4"
+    assert payload["matches"][0]["video_processing"]["method"] == "encode"
+    assert payload["matches"][0]["video_processing"]["reason_code"] == "rotation_required"

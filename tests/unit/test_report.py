@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -29,6 +30,14 @@ from recordersync.report import (
     ReportLanguage,
     format_audio_level_summary,
     format_mix_recommendation_summary,
+    format_video_processing_summary,
+)
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
+    copy_unavailable_message,
 )
 
 
@@ -62,7 +71,7 @@ def test_매칭_리포트는_세션과_매칭과_요약을_직렬화한다() -> 
 
     payload = json.loads(report.to_json())
 
-    assert payload["version"] == 3
+    assert payload["version"] == 4
     assert payload["language"] == "ko"
     assert payload["summary"] == {
         "total": 2,
@@ -587,3 +596,106 @@ def test_매칭_리포트는_추천할_명령이_없음을_표시한다() -> Non
 
     assert report.to_dict()["recommended_command"] is None
     assert report.to_text().endswith("추천 실행 명령 없음: 신뢰할 수 있는 매칭이 없습니다.")
+
+
+def _video_processing_report() -> MatchReport:
+    return MatchReport(
+        sessions=(),
+        matches=(
+            AudioMatch(Path("copy.mov"), 8, MatchStatus.MATCHED, output_path=Path("replace/copy.mp4")),
+            AudioMatch(Path("rotated.mov"), 8, MatchStatus.MATCHED, output_path=Path("replace/rotated.mp4")),
+            AudioMatch(
+                Path("hdr.mov"),
+                8,
+                MatchStatus.ERROR,
+                reason=copy_unavailable_message(VideoDecisionReason.HDR_CONVERSION_REQUIRED),
+            ),
+            AudioMatch(Path("skipped.mov"), 8, MatchStatus.UNMATCHED),
+        ),
+        created_at=datetime(2026, 12, 19, tzinfo=UTC),
+        video_processing=(
+            VideoProcessingDecision(VideoMode.AUTO, VideoMethod.COPY, VideoDecisionReason.COMPATIBLE_STREAM),
+            VideoProcessingDecision(VideoMode.AUTO, VideoMethod.ENCODE, VideoDecisionReason.ROTATION_REQUIRED),
+            VideoProcessingDecision(VideoMode.COPY, None, VideoDecisionReason.HDR_CONVERSION_REQUIRED),
+            None,
+        ),
+    )
+
+
+def test_처리_리포트는_영상_처리_방식과_기계_판독용_사유를_직렬화한다() -> None:
+    payload = _video_processing_report().to_dict()
+    matches = cast(list[dict[str, object]], payload["matches"])
+
+    assert matches[0]["video_processing"] == {
+        "requested_mode": "auto",
+        "method": "copy",
+        "reason_code": "compatible_stream",
+        "reason": "원본 영상 스트림을 재인코딩 없이 복사합니다.",
+    }
+    assert matches[1]["video_processing"] == {
+        "requested_mode": "auto",
+        "method": "encode",
+        "reason_code": "rotation_required",
+        "reason": "원본 영상에 화면 회전 적용이 필요합니다.",
+    }
+    assert matches[2]["video_processing"] == {
+        "requested_mode": "copy",
+        "method": None,
+        "reason_code": "hdr_conversion_required",
+        "reason": "원본 영상에 HDR에서 SDR로의 변환이 필요합니다.",
+    }
+    assert matches[2]["reason"] == (
+        "원본 영상 스트림을 복사할 수 없습니다. 원본 영상에 HDR에서 SDR로의 변환이 필요합니다."
+    )
+    assert "video_processing" not in matches[3]
+
+
+def test_처리_리포트는_영상_처리_사유를_영어로_직렬화한다() -> None:
+    payload = _video_processing_report().to_dict(language=ReportLanguage.EN)
+    matches = cast(list[dict[str, object]], payload["matches"])
+
+    assert cast(dict[str, object], matches[0]["video_processing"])["reason"] == (
+        "The source video stream is copied without re-encoding."
+    )
+    assert matches[2]["reason"] == copy_unavailable_message(VideoDecisionReason.HDR_CONVERSION_REQUIRED)
+
+
+def test_모든_영상_처리_사유는_한국어와_영어_문장을_가진다() -> None:
+    for reason in VideoDecisionReason:
+        decision = VideoProcessingDecision(VideoMode.AUTO, VideoMethod.ENCODE, reason)
+        report = MatchReport((), (AudioMatch(Path("a.mov"), 1, MatchStatus.MATCHED),), video_processing=(decision,))
+        for language in ReportLanguage:
+            matches = cast(list[dict[str, object]], report.to_dict(language=language)["matches"])
+            text = cast(dict[str, str], matches[0]["video_processing"])["reason"]
+            assert text and text != reason.value
+
+
+def test_영상_복사_실행_실패_사유는_한국어로_번역한다() -> None:
+    report = MatchReport(
+        (),
+        (AudioMatch(Path("a.mov"), 1, MatchStatus.ERROR, reason="FFmpeg video stream copy failed: bad"),),
+    )
+
+    matches = cast(list[dict[str, object]], report.to_dict()["matches"])
+
+    assert matches[0]["reason"] == "원본 영상 스트림 복사에 실패했습니다: bad"
+
+
+def test_영상_처리_판정은_매칭_수와_맞아야_한다() -> None:
+    with pytest.raises(ValueError, match="video_processing"):
+        MatchReport((), (AudioMatch(Path("a.mov"), 1, MatchStatus.MATCHED),), video_processing=(None, None))
+
+
+def test_사람용_영상_처리_요약은_방식과_사유를_표시한다() -> None:
+    report = _video_processing_report()
+    summaries = [
+        format_video_processing_summary(match, decision)
+        for match, decision in zip(report.matches, report.video_processing, strict=True)
+        if decision is not None
+    ]
+
+    assert summaries == [
+        "copy.mov | 방식: 원본 복사 | 사유: 원본 영상 스트림을 재인코딩 없이 복사합니다.",
+        "rotated.mov | 방식: 재인코딩 | 사유: 원본 영상에 화면 회전 적용이 필요합니다.",
+        "hdr.mov | 방식: 복사 불가 | 사유: 원본 영상에 HDR에서 SDR로의 변환이 필요합니다.",
+    ]

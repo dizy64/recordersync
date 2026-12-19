@@ -167,6 +167,8 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
             "stereo",
             "--loudness-tolerance-lu",
             "0.5",
+            "--video-mode",
+            "encode",
         ],
         capture_output=True,
         text=True,
@@ -192,6 +194,7 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
     match = report["matches"][0]
     assert match["external_start_seconds"] == pytest.approx(3.0, abs=0.15)
     assert match["output"] == str(output)
+    assert match["video_processing"]["method"] == "encode"
     assert match["audio_levels"]["policy"] == {
         "target_lufs": -16.0,
         "maximum_true_peak_dbtp": -1.0,
@@ -227,11 +230,19 @@ def test_처리_CLI는_분할_오디오를_매칭하고_원본_프로필로_렌�
     assert final_source_stat.st_mtime_ns == source_stat.st_mtime_ns
 
 
+@pytest.mark.parametrize(
+    ("video_mode", "expected_codec"),
+    [("encode", "hevc"), ("auto", "h264")],
+)
 def test_처리_CLI는_VFR_프레임_타임스탬프를_보존한다(
     vfr_synthetic_project: VfrSyntheticProject,
+    tmp_path: Path,
+    video_mode: str,
+    expected_codec: str,
 ) -> None:
     source_timestamps = probe_video_timestamps(vfr_synthetic_project.video_path)
     source_deltas = tuple(current - previous for previous, current in pairwise(source_timestamps))
+    output_dir = tmp_path / "output"
 
     result = subprocess.run(
         [
@@ -243,7 +254,9 @@ def test_처리_CLI는_VFR_프레임_타임스탬프를_보존한다(
             "--audio-dir",
             str(vfr_synthetic_project.audio_dir),
             "--output-dir",
-            str(vfr_synthetic_project.output_dir),
+            str(output_dir),
+            "--video-mode",
+            video_mode,
         ],
         capture_output=True,
         text=True,
@@ -252,8 +265,9 @@ def test_처리_CLI는_VFR_프레임_타임스탬프를_보존한다(
     )
 
     assert result.returncode == 0, result.stderr or result.stdout
-    output = vfr_synthetic_project.output_dir / "vfr.mp4"
+    output = output_dir / "vfr.mp4"
     assert output.is_file()
+    assert _stream(probe_media(output), "video")["codec_name"] == expected_codec
     output_timestamps = probe_video_timestamps(output)
     assert len(source_timestamps) == 120
     assert len(output_timestamps) == len(source_timestamps)
@@ -533,7 +547,7 @@ def test_폴백_처리는_다중_부분_구간만_레코더_오디오로_교체�
     match = report["matches"][0]
     output = partial_synthetic_project.output_dir / "partial.mp4"
 
-    assert report["version"] == 3
+    assert report["version"] == 4
     assert report["summary"]["partial"] == 1
     assert match["status"] == "partial"
     assert match["recommended_mode"] == "fallback"

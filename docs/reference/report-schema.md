@@ -2,11 +2,11 @@
 
 ## 버전 정책
 
-현재 `version`은 `3`이다. v2는 `partial` 상태와 다중 `segments`, `coverage_ratio`를 추가했고, v3는 auto mix의 `mix_recommendation`을 추가한다. 스키마가 알 수 없는 필드를 거부하므로 새 필드를 추가할 때도 REPORT_VERSION 증가와 이전 스키마 보존이 필요하다.
+현재 `version`은 `4`다. v2는 `partial` 상태와 다중 `segments`, `coverage_ratio`를 추가했고, v3는 auto mix의 `mix_recommendation`을, v4는 process 결과의 `video_processing`과 분석 재사용 입력의 영상 스트림 메타데이터를 추가한다. 스키마가 알 수 없는 필드를 거부하므로 새 필드를 추가할 때도 REPORT_VERSION 증가와 이전 스키마 보존이 필요하다.
 
-기계 판독 가능한 현재 Draft 2020-12 스키마는 [recordersync-report-v3.schema.json](../../schemas/recordersync-report-v3.schema.json)이다. wheel에는 `recordersync/schemas/recordersync-report-v3.schema.json` 경로로도 포함되며, [v2 스키마](../../schemas/recordersync-report-v2.schema.json)도 이전 계약 그대로 보존한다. 스키마는 필수 필드, 타입, enum, null 가능성, 수치 범위와 알 수 없는 필드를 검증한다. summary 합계, 구간 정렬·겹침, 세션 참조, 입력 파일 지문 같은 교차 필드·파일 시스템 불변식은 각각 도메인 모델과 `process --analysis-report` 런타임 검증의 책임이다.
+기계 판독 가능한 현재 Draft 2020-12 스키마는 [recordersync-report-v4.schema.json](../../schemas/recordersync-report-v4.schema.json)이다. wheel에는 `recordersync/schemas/recordersync-report-v4.schema.json` 경로로도 포함되며, [v3 스키마](../../schemas/recordersync-report-v3.schema.json)와 [v2 스키마](../../schemas/recordersync-report-v2.schema.json)도 이전 계약 그대로 보존한다. 스키마는 필수 필드, 타입, enum, null 가능성, 수치 범위와 알 수 없는 필드를 검증한다. summary 합계, 구간 정렬·겹침, 세션 참조, 입력 파일 지문 같은 교차 필드·파일 시스템 불변식은 각각 도메인 모델과 `process --analysis-report` 런타임 검증의 책임이다.
 
-JSON 키와 `status` 값은 번역하지 않는다. `reason`과 `recommendation_reason`만 `language`에 따라 한국어 또는 영어로 직렬화한다. CLI 기본값은 `ko`이며 `--report-language en`으로 바꿀 수 있다. 소비자는 표시 문구로 분기하지 말고 `status`, `recommended_mode`, 수치 필드를 사용한다.
+JSON 키와 `status` 값은 번역하지 않는다. `reason`, `recommendation_reason`, `video_processing.reason`만 `language`에 따라 한국어 또는 영어로 직렬화한다. CLI 기본값은 `ko`이며 `--report-language en`으로 바꿀 수 있다. 소비자는 표시 문구로 분기하지 말고 `status`, `recommended_mode`, `video_processing.method`·`reason_code`, 수치 필드를 사용한다.
 
 `analyze`의 기본 stdout은 사람용 목록이다. 기존 JSON 계약이 필요한 소비자는 `analyze --json`을 사용한다. `--report`가 있으면 화면 형식과 무관하게 JSON 파일을 쓰며, `process`는 stdout에 JSON을 출력하고 별도 경로가 없으면 output dir의 `recordersync-report.json`에도 쓴다.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-schema = json.loads(Path("schemas/recordersync-report-v3.schema.json").read_text(encoding="utf-8"))
+schema = json.loads(Path("schemas/recordersync-report-v4.schema.json").read_text(encoding="utf-8"))
 report = json.loads(Path("recordersync-report.json").read_text(encoding="utf-8"))
 Draft202012Validator(schema).validate(report)
 PY
@@ -44,11 +44,11 @@ PY
 
 ## analysis_inputs
 
-`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `2`다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
+`analyze --report PATH`로 파일에 저장할 때만 포함한다. `version`은 리포트 버전과 별개인 실행 계획 버전이며 현재 `3`이다. 오디오 세션·영상의 절대 경로, size, mtime, probe 메타데이터, 영상 오디오 채널 수와 번역 전 매칭 결과를 포함한다. v3는 `--video-mode` 판정에 필요한 영상의 `container_format`, `video_codec`, `video_codec_tag`, `rotation_degrees`, `color_primaries`, `color_space`를 필수로 추가했다. `process --analysis-report PATH`는 모든 입력 지문과 요청한 `VIDEO_DIR`를 검증한 뒤 재분석 없이 렌더한다.
 
-입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 경로로 지정할 수도 없다.
+입력이 없거나 바뀌었거나 계획 버전이 다르면 재사용을 거부한다. 계획 버전 2로 저장한 이전 분석 리포트에는 영상 스트림 메타데이터가 없으므로 `analyze --report`를 다시 실행해야 한다. 자동 재분석 폴백은 stale 결과를 사용자가 눈치채지 못하게 만들 수 있으므로 제공하지 않는다. 분석 리포트와 처리 결과 리포트를 같은 경로로 지정할 수도 없다.
 
-`process --analysis-report`는 배포 wheel에 포함된 v3 JSON Schema로 전체 문서와 `analysis_inputs`의 필드 집합·필수값·수치 범위·RFC 3339 `date-time` 형식을 먼저 검증한다. unknown 필드나 유한하지 않은 JSON 수치는 거부하며, 스키마 검증 후 실제 파일의 path·size·mtime 지문을 확인한다.
+`process --analysis-report`는 배포 wheel에 포함된 v4 JSON Schema로 전체 문서와 `analysis_inputs`의 필드 집합·필수값·수치 범위·RFC 3339 `date-time` 형식을 먼저 검증한다. unknown 필드나 유한하지 않은 JSON 수치는 거부하며, 스키마 검증 후 실제 파일의 path·size·mtime 지문을 확인한다.
 
 ## audio_sessions
 
@@ -82,6 +82,7 @@ PY
 | `recommended_options` | object | 보수적인 권장 실행에 필요한 추가 CLI 옵션. 현재 `min_partial_seconds` 가능 |
 | `audio_levels` | object/생략 | 음량 안전 모드의 정책, 입력 측정, static gain 판정, 최종 AAC 검증 |
 | `mix_recommendation` | object/생략 | auto mix의 두 원본 측정값, 추천 component 정책, 추천·적용·오류 상태 |
+| `video_processing` | object/생략 | process에서 렌더 대상인 영상의 요청 영상 모드, 실제 처리 방식, 사유 |
 
 `matched`와 `partial` 분석 결과는 `output`이 null일 수 있다. 부분 일치의 실제 위치와 구간별 drift는 최상위 호환 필드가 아니라 항상 `segments`를 사용한다. `process --mode fallback --dry-run`은 렌더하지 않아도 부분 일치에 예상 output을 넣는다. `error`의 duration은 probe 단계 실패 시 0일 수 있다. v1 소비자는 새 상태를 알 수 없으므로 v2를 명시적으로 지원해야 한다.
 
@@ -115,6 +116,28 @@ mix의 `input.codec` 값 `float_mix`는 실제 codec 이름이 아니라 카메�
 
 원본별 `audio.codec` 값 `float_analysis`는 source codec 이름이 아니라 48kHz float 경로에서 EBU R128을 측정했다는 내부 식별자다. mono의 `audio.channels`는 원본 1채널을 표시하지만 integrated loudness와 peak는 최종 stereo mix와 같은 gain 없는 dual-mono 조건으로 측정한다. 스펙트럼·stereo 지표는 같은 디코딩 신호를 8kHz float PCM으로 내려 계산하며, 120초를 넘는 입력은 시간축에 균등 배치한 12개 10초 대표 구간을 사용한다. auto는 외부 음원을 boost하지 않으므로 `policy.external_gain_db`는 0 이하이고, 성공 상태는 non-null `camera`·`external`·`policy`, 하나 이상의 `reasons`, 빈 `failures`를 요구한다.
 
+### video_processing
+
+`process`와 `process --dry-run`에서 렌더 대상으로 판정한 영상에 포함하는 v4 필드다. 렌더 대상이 아닌 상태와 `analyze` 리포트에서는 생략한다.
+
+| 하위 필드 | 타입/null | 의미 |
+|---|---|---|
+| `requested_mode` | string | 사용자가 요청한 `--video-mode`: `auto`, `copy`, `encode` |
+| `method` | string/null | 실제 영상 처리 방식: `copy`, `encode`. 복사를 요청했지만 불가능하면 null |
+| `reason_code` | string | 판정 사유 식별자 |
+| `reason` | string | `language`에 따른 판정 사유 표시 문구 |
+
+`reason_code`는 `compatible_stream`, `encode_requested`와 복사 차단 사유인 `unsupported_container`, `unsupported_codec`, `rotation_required`, `hdr_conversion_required`, `unsupported_color` 중 하나다. 스키마는 다음 조합만 허용한다.
+
+| `requested_mode` | `method` | `reason_code` |
+|---|---|---|
+| `auto`, `copy` | `copy` | `compatible_stream` |
+| `encode` | `encode` | `encode_requested` |
+| `auto` | `encode` | 복사 차단 사유 |
+| `copy` | null | 복사 차단 사유 |
+
+`method`가 null이면 해당 영상의 `status`는 `error`이고 output을 만들지 않는다. 복사 실행 중 FFmpeg가 실패해도 `method`는 `copy`로 남고 `status`가 `error`가 되며, 재인코딩으로 다시 시도하지 않는다. 여러 차단 사유가 겹치면 컨테이너, 코덱, 회전, HDR, 색 기준 순서로 첫 사유 하나만 기록한다.
+
 ## segments
 
 | 필드 | 타입 | 의미 |
@@ -136,7 +159,7 @@ mix의 `input.codec` 값 `float_mix`는 실제 codec 이름이 아니라 카메�
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "language": "ko",
   "created_at": "2026-07-17T00:00:00+00:00",
   "summary": {

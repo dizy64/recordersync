@@ -1,4 +1,4 @@
-"""REPORT_VERSION 3 JSON Schema 계약."""
+"""REPORT_VERSION 4 JSON Schema 계약."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -25,8 +26,15 @@ from recordersync.models import AudioChunk, AudioMatch, MatchStatus, RecordingSe
 from recordersync.pipeline import AnalysisBundle
 from recordersync.render import MixPolicy
 from recordersync.report import REPORT_VERSION, MatchReport
+from recordersync.video_processing import (
+    VideoDecisionReason,
+    VideoMethod,
+    VideoMode,
+    VideoProcessingDecision,
+)
 
-SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v3.schema.json"
+SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v4.schema.json"
+PREVIOUS_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v3.schema.json"
 LEGACY_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v2.schema.json"
 REPORT_DOCUMENT_PATH = Path(__file__).parents[2] / "docs" / "reference" / "report-schema.md"
 
@@ -36,10 +44,14 @@ def schema() -> dict[str, object]:
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
-def test_리포트_버전은_새_mix_계약을_v3로_분리하고_v2_스키마를_보존한다() -> None:
+def test_리포트_버전은_영상_처리_계약을_v4로_분리하고_이전_스키마를_보존한다() -> None:
+    previous_schema = json.loads(PREVIOUS_SCHEMA_PATH.read_text(encoding="utf-8"))
     legacy_schema = json.loads(LEGACY_SCHEMA_PATH.read_text(encoding="utf-8"))
 
-    assert REPORT_VERSION == 3
+    assert REPORT_VERSION == 4
+    assert previous_schema["properties"]["version"]["const"] == 3
+    assert "video_processing" not in previous_schema["$defs"]["reportMatch"]["properties"]
+    assert previous_schema["$defs"]["analysisInputs"]["properties"]["version"]["const"] == 2
     assert legacy_schema["properties"]["version"]["const"] == 2
     assert "mix_recommendation" not in legacy_schema["$defs"]["reportMatch"]["properties"]
 
@@ -252,4 +264,60 @@ def test_리포트_스키마는_재사용_입력의_알_수_없는_필드를_거
     chunk["unexpected"] = True
 
     with pytest.raises(ValidationError, match="not allowed"):
+        Draft202012Validator(schema).validate(payload)
+
+
+def _video_processing_report(
+    bundle: AnalysisBundle,
+    decision: VideoProcessingDecision,
+) -> dict[str, object]:
+    return MatchReport(
+        sessions=bundle.sessions,
+        matches=bundle.matches,
+        video_processing=(decision,),
+    ).to_dict()
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        VideoProcessingDecision(VideoMode.AUTO, VideoMethod.COPY, VideoDecisionReason.COMPATIBLE_STREAM),
+        VideoProcessingDecision(VideoMode.COPY, VideoMethod.COPY, VideoDecisionReason.COMPATIBLE_STREAM),
+        VideoProcessingDecision(VideoMode.ENCODE, VideoMethod.ENCODE, VideoDecisionReason.ENCODE_REQUESTED),
+        VideoProcessingDecision(VideoMode.AUTO, VideoMethod.ENCODE, VideoDecisionReason.ROTATION_REQUIRED),
+        VideoProcessingDecision(VideoMode.COPY, None, VideoDecisionReason.HDR_CONVERSION_REQUIRED),
+    ],
+)
+def test_리포트_스키마는_영상_처리_방식과_사유를_검증한다(
+    schema: dict[str, object],
+    bundle: AnalysisBundle,
+    decision: VideoProcessingDecision,
+) -> None:
+    Draft202012Validator(schema).validate(_video_processing_report(bundle, decision))
+
+
+@pytest.mark.parametrize(
+    "contradiction",
+    [
+        {"method": "copy", "reason_code": "rotation_required"},
+        {"method": None, "requested_mode": "auto"},
+        {"method": "encode", "requested_mode": "encode", "reason_code": "unsupported_codec"},
+        {"method": "encode", "requested_mode": "copy", "reason_code": "unsupported_codec"},
+        {"reason": ""},
+        {"unexpected": True},
+    ],
+)
+def test_리포트_스키마는_영상_처리_판정의_모순을_거부한다(
+    schema: dict[str, object],
+    bundle: AnalysisBundle,
+    contradiction: dict[str, object],
+) -> None:
+    payload = _video_processing_report(
+        bundle,
+        VideoProcessingDecision(VideoMode.COPY, None, VideoDecisionReason.UNSUPPORTED_CODEC),
+    )
+    matches = cast(list[dict[str, dict[str, object]]], payload["matches"])
+    matches[0]["video_processing"].update(contradiction)
+
+    with pytest.raises(ValidationError):
         Draft202012Validator(schema).validate(payload)

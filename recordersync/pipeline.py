@@ -32,6 +32,12 @@ from recordersync.render import (
 )
 from recordersync.report import MatchReport
 from recordersync.sessions import group_recording_sessions
+from recordersync.video_processing import (
+    VideoMode,
+    VideoProcessingDecision,
+    copy_unavailable_message,
+    decide_video_processing,
+)
 
 SelectionCallback = Callable[[str, tuple[Path, ...]], None]
 ProgressCallback = Callable[[str, int, int, str], None]
@@ -60,6 +66,7 @@ class _ProcessOptions:
     output_prefix: str
     output_suffix: str
     audio_level_policy: AudioLevelPolicy | None
+    video_mode: VideoMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +74,7 @@ class _ProcessedMatch:
     match: AudioMatch
     audio_levels: AudioLevelReport | None = None
     mix_recommendation: MixRecommendation | None = None
+    video_processing: VideoProcessingDecision | None = None
 
 
 def _validate_process_options(options: _ProcessOptions) -> None:
@@ -110,6 +118,22 @@ def is_renderable_match(
     if match.status is not MatchStatus.PARTIAL or mode is not RenderMode.FALLBACK:
         return False
     return not recommended_only or recommend_mode(match).mode is RecommendationMode.FALLBACK
+
+
+def plan_video_processing(
+    match: AudioMatch,
+    video: VideoInfo,
+    video_mode: VideoMode,
+) -> tuple[AudioMatch, VideoProcessingDecision]:
+    """렌더 전에 영상 처리 방식을 확정하고, 복사할 수 없는 copy 요청은 영상별 오류로 바꾼다.
+
+    dry-run과 실제 process가 같은 판정을 사용해 렌더 대상과 처리 방식이 달라지지 않도록 한다.
+    """
+
+    decision = decide_video_processing(video, video_mode)
+    if decision.method is None:
+        return _failed_match(match, copy_unavailable_message(decision.reason)), decision
+    return match, decision
 
 
 class RecorderSyncPipeline:
@@ -232,6 +256,9 @@ class RecorderSyncPipeline:
         output_dir: Path,
         options: _ProcessOptions,
     ) -> _ProcessedMatch:
+        planned_match, video_processing = plan_video_processing(match, video, options.video_mode)
+        if video_processing.method is None:
+            return _ProcessedMatch(planned_match, video_processing=video_processing)
         recommendation: MixRecommendation | None = None
         try:
             recommendation = self._recommend_mix(match, video, sessions, output_dir, options)
@@ -239,6 +266,7 @@ class RecorderSyncPipeline:
                 return _ProcessedMatch(
                     _failed_match(match, "Automatic mix analysis failed"),
                     mix_recommendation=recommendation,
+                    video_processing=video_processing,
                 )
             resolved_mix_policy = recommendation.policy if recommendation is not None else options.mix_policy
             plan = build_render_plan(
@@ -255,11 +283,13 @@ class RecorderSyncPipeline:
                 output_prefix=options.output_prefix,
                 output_suffix=options.output_suffix,
                 audio_level_policy=options.audio_level_policy,
+                video_mode=options.video_mode,
             )
             if options.recommend_mix_only:
                 return _ProcessedMatch(
                     replace(match, output_path=plan.output_path),
                     mix_recommendation=recommendation,
+                    video_processing=video_processing,
                 )
             rendered_output = (
                 self.renderer.render_with_report(plan)
@@ -273,6 +303,7 @@ class RecorderSyncPipeline:
                 mix_recommendation=(
                     recommendation.with_application_failure(str(exc)) if recommendation is not None else None
                 ),
+                video_processing=video_processing,
             )
         except (FileExistsError, ValueError, RuntimeError) as exc:
             return _ProcessedMatch(
@@ -280,11 +311,13 @@ class RecorderSyncPipeline:
                 mix_recommendation=(
                     recommendation.with_application_failure(str(exc)) if recommendation is not None else None
                 ),
+                video_processing=video_processing,
             )
         return _ProcessedMatch(
             replace(match, output_path=rendered_output.output_path),
             audio_levels=rendered_output.audio_levels,
             mix_recommendation=(replace(recommendation, applied=True) if recommendation is not None else None),
+            video_processing=video_processing,
         )
 
     def process(
@@ -304,6 +337,7 @@ class RecorderSyncPipeline:
         output_prefix: str = "",
         output_suffix: str = "",
         audio_level_policy: AudioLevelPolicy | None = None,
+        video_mode: VideoMode = VideoMode.AUTO,
         progress_callback: ProgressCallback | None = None,
     ) -> MatchReport:
         options = _ProcessOptions(
@@ -318,6 +352,7 @@ class RecorderSyncPipeline:
             output_prefix=output_prefix,
             output_suffix=output_suffix,
             audio_level_policy=audio_level_policy,
+            video_mode=video_mode,
         )
         _validate_process_options(options)
 
@@ -326,6 +361,7 @@ class RecorderSyncPipeline:
         processed: list[AudioMatch] = []
         audio_levels: list[AudioLevelReport | None] = []
         mix_recommendations: list[MixRecommendation | None] = []
+        video_processing: list[VideoProcessingDecision | None] = []
 
         render_total = sum(
             is_renderable_match(match, mode, recommended_only=recommended_only) for match in bundle.matches
@@ -340,17 +376,20 @@ class RecorderSyncPipeline:
                 processed.append(match)
                 audio_levels.append(None)
                 mix_recommendations.append(None)
+                video_processing.append(None)
                 continue
             video = videos.get(match.video_path)
             if video is None:
                 processed.append(_failed_match(match, "Matched result is missing render metadata"))
                 audio_levels.append(None)
                 mix_recommendations.append(None)
+                video_processing.append(None)
             else:
                 result = self._process_match(match, video, sessions, output_dir, options)
                 processed.append(result.match)
                 audio_levels.append(result.audio_levels)
                 mix_recommendations.append(result.mix_recommendation)
+                video_processing.append(result.video_processing)
             render_completed += 1
             if progress_callback is not None:
                 progress_callback(
@@ -365,4 +404,5 @@ class RecorderSyncPipeline:
             matches=tuple(processed),
             audio_levels=tuple(audio_levels),
             mix_recommendations=tuple(mix_recommendations),
+            video_processing=tuple(video_processing),
         )
