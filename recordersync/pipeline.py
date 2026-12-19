@@ -129,6 +129,18 @@ def is_renderable_match(
     return not recommended_only or recommend_mode(match).mode is RecommendationMode.FALLBACK
 
 
+MISSING_RENDER_METADATA_REASON = "Matched result is missing render metadata"
+
+
+def missing_render_metadata(match: AudioMatch) -> AudioMatch:
+    """렌더 대상인데 영상 메타데이터가 없는 매칭을 dry-run과 process가 같은 오류로 남긴다.
+
+    analyze와 분석 리포트 로더는 이런 매칭을 만들지 않지만, 공개 API로 직접 만든 번들에서도
+    dry-run이 실제 process와 다른 렌더 대상을 보고하지 않도록 한다.
+    """
+    return _failed_match(match, MISSING_RENDER_METADATA_REASON)
+
+
 def plan_output_path(
     match: AudioMatch,
     output_dir: Path,
@@ -420,7 +432,7 @@ class RecorderSyncPipeline:
                 continue
             video = videos.get(match.video_path)
             if video is None:
-                processed.append(_failed_match(match, "Matched result is missing render metadata"))
+                processed.append(missing_render_metadata(match))
                 audio_levels.append(None)
                 mix_recommendations.append(None)
                 video_processing.append(None)

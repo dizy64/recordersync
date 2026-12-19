@@ -933,7 +933,7 @@ def test_메인_모의_실행은_출력_이름의_접두사와_접미사를_적�
 ) -> None:
     bundle = AnalysisBundle(
         sessions=(),
-        videos=(),
+        videos=(_copyable_video(Path("clip.mov")),),
         matches=(AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED),),
     )
     pipeline = MagicMock()
@@ -967,7 +967,11 @@ def test_메인_폴백_모의_실행은_부분_매칭을_성공으로_처리한�
         segments=(AudioMatchSegment("session-001", 2, 4, 5, confidence=0.9),),
     )
     pipeline = MagicMock()
-    pipeline.analyze.return_value = AnalysisBundle((), (), (match,))
+    pipeline.analyze.return_value = AnalysisBundle(
+        (),
+        (_copyable_video(Path("clip.mov"), duration_seconds=10),),
+        (match,),
+    )
 
     with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
         exit_code = main(["process", "/video", "--mode", "fallback", "--dry-run"])
@@ -1199,3 +1203,20 @@ def test_메인_모의_실행은_분석_뒤_원본_폴더에_추가된_영상을
     assert exit_code == 2
     assert payload["matches"][0]["status"] == "error"
     assert payload["matches"][0]["reason"] == "출력 경로는 원본 영상을 덮어쓸 수 없습니다."
+
+
+def test_메인_모의_실행은_영상_메타데이터가_없는_매칭을_처리와_같은_오류로_보고한다(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bundle = AnalysisBundle(sessions=(), videos=(), matches=(AudioMatch(Path("clip.mov"), 5, MatchStatus.MATCHED),))
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = bundle
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(["process", "/video", "--dry-run"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["matches"][0]["status"] == "error"
+    assert payload["matches"][0]["output"] is None
+    assert payload["matches"][0]["reason"] == "매칭 결과에 렌더 메타데이터가 없습니다."

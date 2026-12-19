@@ -18,6 +18,7 @@ from recordersync.pipeline import (
     AnalysisBundle,
     RecorderSyncPipeline,
     is_renderable_match,
+    missing_render_metadata,
     plan_output_path,
     plan_video_processing,
 )
@@ -408,12 +409,13 @@ def _dry_run_report(
             matches.append(replace(match, output_path=None))
             video_processing.append(None)
             continue
-        planned_match = match
-        decision: VideoProcessingDecision | None = None
         video = videos.get(match.video_path)
-        if video is not None:
-            planned_match, decision = plan_video_processing(match, video, video_mode)
-        if decision is not None and decision.method is None:
+        if video is None:
+            matches.append(missing_render_metadata(match))
+            video_processing.append(None)
+            continue
+        planned_match, decision = plan_video_processing(match, video, video_mode)
+        if decision.method is None:
             matches.append(planned_match)
         else:
             matches.append(
