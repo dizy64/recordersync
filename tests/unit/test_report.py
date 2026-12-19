@@ -116,7 +116,7 @@ def test_처리_리포트는_열_수_없는_FIFO를_일반_파일로_교체하�
 
 
 def test_처리_리포트는_null_장치가_아닌_문자_장치에_쓰지_않는다() -> None:
-    with pytest.raises(ValueError, match="writable FIFO, terminal, or null device"):
+    with pytest.raises(ValueError, match="writable FIFO, socket, terminal, or null device"):
         MatchReport(sessions=(), matches=()).write(Path("/dev/zero"))
 
 

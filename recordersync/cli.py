@@ -562,7 +562,7 @@ def _ensure_report_location(args: argparse.Namespace, report_path: Path | None, 
     default_path = args.report is None
     if is_special_file(report_path):
         if not can_write_directly(report_path):
-            raise ValueError("--report must be a writable FIFO, terminal, or null device")
+            raise ValueError("--report must be a writable FIFO, socket, terminal, or null device")
     else:
         folder = _report_folder(report_path)
         if folder is None:

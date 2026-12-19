@@ -147,17 +147,18 @@ _RECOMMENDATION_REASONS = {
 }
 
 
-UNSUPPORTED_DIRECT_WRITE_REASON = "Report path must be a writable FIFO, terminal, or null device"
+UNSUPPORTED_DIRECT_WRITE_REASON = "Report path must be a writable FIFO, socket, terminal, or null device"
 
 
 def _is_direct_write_descriptor(descriptor: int) -> bool:
-    """FIFO·터미널·null 장치만 직접 쓴다.
+    """FIFO·소켓·터미널·null 장치만 직접 쓴다.
 
-    `/dev/rdiskN`처럼 저장 장치에 직접 접근하는 문자 장치도 있으므로 문자 장치 전체를 허용하지 않는다.
+    표준 출력은 실행 환경에 따라 파이프·소켓·터미널일 수 있다. `/dev/rdiskN`처럼 저장 장치에 직접
+    접근하는 문자 장치도 있으므로 문자 장치 전체를 허용하지 않는다.
     """
 
     status = os.fstat(descriptor)
-    if stat.S_ISFIFO(status.st_mode):
+    if stat.S_ISFIFO(status.st_mode) or stat.S_ISSOCK(status.st_mode):
         return True
     if not stat.S_ISCHR(status.st_mode):
         return False
@@ -175,7 +176,7 @@ def is_special_file(path: Path) -> bool:
 
 
 def can_write_directly(path: Path) -> bool:
-    """분석 전에 path가 직접 쓸 수 있는 FIFO·터미널·null 장치인지 확인한다."""
+    """분석 전에 path가 직접 쓸 수 있는 FIFO·소켓·터미널·null 장치인지 확인한다."""
 
     try:
         mode = path.stat().st_mode
@@ -184,7 +185,7 @@ def can_write_directly(path: Path) -> bool:
     if stat.S_ISFIFO(mode):
         # FIFO를 미리 열었다 닫으면 읽는 쪽이 EOF를 받으므로 권한만 확인한다.
         return os.access(path, os.W_OK)
-    if not stat.S_ISCHR(mode):
+    if not stat.S_ISCHR(mode) and not stat.S_ISSOCK(mode):
         return False
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
@@ -220,9 +221,9 @@ def write_json_atomic(path: Path, payload: dict[str, object]) -> None:
     """JSON을 같은 폴더의 임시 파일에 쓴 뒤 원자 교체한다.
 
     대상 파일을 제자리에서 잘라 쓰지 않으므로 대상이 다른 파일의 하드 링크여도 그 파일의 내용은 바뀌지 않고,
-    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. FIFO·터미널·`/dev/null`만 교체할 수
-    없고 미디어의 하드 링크일 수도 없으므로 직접 쓴다. 일반 파일은 폴더에 쓸 수 없어도 제자리에서 쓰지
-    않는다. macOS의 `/dev/fd/N`처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
+    쓰기 도중 예외가 나도 기존 리포트가 반쯤 쓰인 채로 남지 않는다. FIFO·소켓·터미널·`/dev/null`만 교체할 수
+    없고 미디어의 하드 링크일 수도 없으므로 직접 쓴다. 일반 파일은 폴더에 쓸 수 없어도 제자리에서 쓰지 않는다.
+    macOS의 `/dev/fd/N`처럼 stat 식별자가 실제 파일과 달라 원본 확인을 통과하는 경로가 있기 때문이다.
     """
 
     # 직렬화가 실패하면 직접 쓰기 대상에도 JSON 일부를 남기지 않도록 먼저 전체를 만든다.

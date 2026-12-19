@@ -6,7 +6,9 @@ import argparse
 import json
 import os
 import shlex
+import socket
 import stat
+import sys
 import threading
 import unicodedata
 from dataclasses import replace
@@ -1245,7 +1247,7 @@ def test_메인은_블록_장치_리포트_경로를_분석_전에_거부한다(
         exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", str(device)])
 
     assert exit_code == 1
-    assert "--report must be a writable FIFO, terminal, or null device" in capsys.readouterr().err
+    assert "--report must be a writable FIFO, socket, terminal, or null device" in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
 
 
@@ -1260,7 +1262,7 @@ def test_메인은_null_장치가_아닌_문자_장치_리포트_경로를_분�
         exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", "/dev/zero"])
 
     assert exit_code == 1
-    assert "--report must be a writable FIFO, terminal, or null device" in capsys.readouterr().err
+    assert "--report must be a writable FIFO, socket, terminal, or null device" in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
 
 
@@ -1278,7 +1280,7 @@ def test_메인은_쓸_수_없는_FIFO_리포트를_교체하지_않고_분석_�
         exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", str(fifo)])
 
     assert exit_code == 1
-    assert "--report must be a writable FIFO, terminal, or null device" in capsys.readouterr().err
+    assert "--report must be a writable FIFO, socket, terminal, or null device" in capsys.readouterr().err
     pipeline.analyze.assert_not_called()
     assert stat.S_ISFIFO(fifo.lstat().st_mode)
 
@@ -1397,6 +1399,37 @@ def test_메인_분석은_특수_파일_리포트이면_재사용_대신_재분�
         "--audio-dir",
         str(audio_dir),
     ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="소켓을 /dev/fd 경로로 다시 열 수 있는 macOS 동작이다")
+def test_메인_처리는_소켓으로_연결된_리포트_경로에_결과를_직접_쓴다(tmp_path: Path) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    receiver, sender = socket.socketpair()
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), ())
+    try:
+        with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+            exit_code = main(
+                [
+                    "process",
+                    str(video_dir),
+                    "--audio-dir",
+                    str(audio_dir),
+                    "--dry-run",
+                    "--report",
+                    f"/dev/fd/{sender.fileno()}",
+                ]
+            )
+        sender.close()
+        received = b""
+        while chunk := receiver.recv(65536):
+            received += chunk
+    finally:
+        sender.close()
+        receiver.close()
+
+    assert exit_code == 0
+    assert json.loads(received.decode("utf-8"))["summary"]["total"] == 0
 
 
 def test_메인_분석은_유니코드_정규화만_다른_기본_처리_리포트_경로를_거부한다(
