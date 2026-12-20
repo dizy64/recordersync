@@ -572,9 +572,11 @@ def test_녹음이_영상_끝보다_시작_차이_안에서_먼저_끝나도_렌
         _FLASH_SECONDS,
         abs=_SYNC_TOLERANCE_SECONDS,
     )
-    # 녹음이 출력 끝까지 닿으면 마지막 구간도 무음으로 채우지 않고 녹음 잡음이 남는다.
-    end = _duration(output, "audio")
-    assert _audio_rms(output, end - 0.3, end - 0.05) > 0.5 * _audio_rms(output, 3.0, 3.25)
+    # 녹음이 출력 끝까지 닿으면 마지막 구간도 무음으로 채우지 않고 녹음 잡음이 남는다. mix는 녹음이 끝나도
+    # 같은 잡음의 카메라음이 남아 무음을 구별하지 못하므로 replace·fallback에서만 확인한다.
+    if mode != "mix":
+        end = _duration(output, "audio")
+        assert _audio_rms(output, end - 0.3, end - 0.05) > 0.5 * _audio_rms(output, 3.0, 3.25)
 
 
 def test_마지막_영상_프레임_뒤에_시작한_카메라_오디오는_렌더하지_않고_사유를_남긴다(
