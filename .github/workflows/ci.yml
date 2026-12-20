@@ -48,7 +48,8 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.14"
-      - run: uv sync --frozen
+      - run: uv sync --locked
+      - run: uv run --locked python scripts/check_release_version.py
       - run: uv run ruff check recordersync tests scripts
       - run: uv run ruff format --check recordersync tests scripts
       - run: uv run python scripts/check_markdown_links.py

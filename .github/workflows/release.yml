@@ -1,47 +1,202 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "preview 변경 확인 · prepare 버전 커밋 · publish GitHub 릴리스 게시"
+        type: choice
+        options: [preview, prepare, publish]
+        default: preview
+      part:
+        description: "버전 증가 단위 (preview, prepare)"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: "prepare, publish에서 확인할 버전 (예: 0.5.1)"
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: recordersync-release
+  cancel-in-progress: false
 
 jobs:
-  github-release:
-    name: GitHub Release
+  preview:
+    if: github.ref == 'refs/heads/main' && inputs.operation != 'publish'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.plan.outputs.candidate }}
+      current: ${{ steps.plan.outputs.current }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          python-version: "3.14"
-      - run: uv sync --frozen
-      - name: Validate tag commit
+      - name: 변경 범위와 다음 버전 확인
+        id: plan
         env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PART: ${{ inputs.part }}
+          OPERATION: ${{ inputs.operation }}
+          VERSION: ${{ inputs.version }}
         run: |
-          git fetch --no-tags origin \
-            "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/${DEFAULT_BRANCH}"; then
-            echo "Release tag commit must be reachable from ${DEFAULT_BRANCH}" >&2
+          set -euo pipefail
+          current=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          next=$(python3 -I scripts/check_release_version.py "v$current" --next "$PART")
+          git merge-base --is-ancestor "refs/tags/v$current" "$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/tags/v$next"; then
+            echo "::error::v$next 태그가 이미 있습니다. 기존 태그와 배포 이력을 확인하세요."
             exit 1
           fi
-      - name: Validate release version
-        run: uv run python scripts/check_release_version.py "$GITHUB_REF_NAME"
-      - name: Test and build distributions
-        run: bash scripts/check.sh
-      - name: Create GitHub Release
+          candidate=$GITHUB_SHA
+          if git show-ref --verify --quiet refs/remotes/origin/release/next; then
+            candidate=$(git rev-parse refs/remotes/origin/release/next)
+            git merge-base --is-ancestor "$GITHUB_SHA" "$candidate"
+            git worktree add --detach "$RUNNER_TEMP/candidate" "$candidate"
+            python3 -I scripts/check_release_version.py --root "$RUNNER_TEMP/candidate" "v$current"
+          elif [[ "$OPERATION" == prepare ]]; then
+            echo "::error::release/next 브랜치를 먼저 만드세요."
+            exit 1
+          else
+            echo "release/next가 없어 main 기준으로 미리 봅니다." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "v$current → v$next · docs/releases/v$next.md" >> "$GITHUB_STEP_SUMMARY"
+          git log --first-parent --oneline "refs/tags/v$current..$candidate"
+          if [[ "$OPERATION" == prepare ]]; then
+            if [[ "$VERSION" != "$next" ]]; then
+              echo "::error::preview에서 확인한 버전을 입력하세요."
+              exit 1
+            fi
+            cd "$RUNNER_TEMP/candidate"
+            notes="docs/releases/v$next.md"
+            [[ ! -L docs && ! -L docs/releases && ! -L "$notes" ]] || exit 1
+            grep -q '[^[:space:]]' "$notes"
+            echo "current=$current" >> "$GITHUB_OUTPUT"
+            echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          fi
+
+  prepare:
+    needs: preview
+    if: inputs.operation == 'prepare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: candidate
+          ref: refs/heads/release/next
+          persist-credentials: false
+      - name: main의 검사기로 확인한 릴리스 후보에 버전만 한 번 반영
+        working-directory: candidate
+        env:
+          CANDIDATE: ${{ needs.preview.outputs.candidate }}
+          CURRENT: ${{ needs.preview.outputs.current }}
+          PART: ${{ inputs.part }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python3 -I ../base/scripts/check_release_version.py --root . "v$CURRENT" --next "$PART" --prepare "$VERSION"
+          git add pyproject.toml recordersync/__init__.py uv.lock
+          git diff --cached --check
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "chore(release): v$VERSION"
+      - name: 릴리스 브랜치 갱신
+        working-directory: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --verify-tag
-          --generate-notes
-          --title "RecorderSync $GITHUB_REF_NAME"
+          CANDIDATE: ${{ needs.preview.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          test "$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api 'repos/{owner}/{repo}/git/ref/heads/release/next' --jq .object.sha)" = "$CANDIDATE"
+          gh auth setup-git
+          git push origin HEAD:refs/heads/release/next
+          echo "release/next → main PR을 열어 CI와 리뷰를 확인하세요." >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.14"
+      - name: 릴리스 버전과 노트 검사 및 배포 파일 빌드
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          python3 -I scripts/check_release_version.py "v$VERSION"
+          notes="docs/releases/v$VERSION.md"
+          [[ ! -L docs && ! -L docs/releases && ! -L "$notes" ]] || exit 1
+          grep -q '[^[:space:]]' "$notes"
+          uv sync --locked
+          bash scripts/check.sh
+          test -f "dist/recordersync-$VERSION-py3-none-any.whl"
+          test -f "dist/recordersync-$VERSION.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: |
+            dist/recordersync-${{ inputs.version }}-py3-none-any.whl
+            dist/recordersync-${{ inputs.version }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: ${{ runner.temp }}/distributions
+      - name: 릴리스 PR과 main CI를 확인하고 태그와 배포 파일 게시
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/{owner}/{repo}/commits/$GITHUB_SHA/pulls" |
+            jq -e 'any(.[]; .merged_at and .merge_commit_sha == env.GITHUB_SHA and
+              .base.ref == "main" and .head.ref == "release/next" and .head.repo.full_name == env.GITHUB_REPOSITORY)'
+          result=$(gh run list --workflow ci.yml --event push --branch main --commit "$GITHUB_SHA" --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$result" = success
+          wheel="$RUNNER_TEMP/distributions/recordersync-$VERSION-py3-none-any.whl"
+          sdist="$RUNNER_TEMP/distributions/recordersync-$VERSION.tar.gz"
+          test -s "$wheel"
+          test -s "$sdist"
+          tag="v$VERSION"
+          refs=$(gh api "repos/{owner}/{repo}/git/matching-refs/tags/$tag" --jq '.[].ref')
+          test "$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)" = "$GITHUB_SHA"
+          if ! grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            gh api --method POST 'repos/{owner}/{repo}/git/refs' -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          fi
+          if [[ "$(gh api "repos/{owner}/{repo}/commits/refs/tags/$tag" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "::error::이미 다른 커밋을 가리키는 태그입니다."
+            exit 1
+          fi
+          gh release create "$tag" "$wheel" "$sdist" --verify-tag --target "$GITHUB_SHA" \
+            --title "RecorderSync $tag" --notes-file "docs/releases/$tag.md" --latest
