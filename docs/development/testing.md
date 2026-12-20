@@ -13,7 +13,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_models.py` | 부분 구간 정렬·겹침·영상 경계 불변식 |
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
 | `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라 |
-| `test_media.py` | 탐색, ffprobe 파싱, PCM, 실패, 조각 frame padding |
+| `test_media.py` | 탐색, ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
 | `test_render.py` | 출력명·경로 안전, 다중 구간 폴백, 음량 분석/채널 정책, 최종 AAC 검증, 원자 출력 |
@@ -195,6 +195,7 @@ CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 �
 - 기본 `auto`가 호환 H.264·`hvc1` HEVC 원본의 영상 패킷 hash와 pts/dts, 색 범위·색 태그를 그대로 복사하고 cover image를 제외하는가
 - B-frame 지연 편집 목록과 영상 시작 오프셋 편집 목록이 있는 원본을 복사해도 첫 영상·오디오 시작 시각 차이가 원본과 같고, 흰 프레임과 외부 녹음 클릭의 시각 차이가 반 프레임 미만인가
 - 카메라 오디오가 0.5초 늦게 시작하는 PCM 원본을 replace, mix, fallback과 복사·재인코딩 모두로 렌더해도 외부 녹음 클릭이 흰 프레임과 반 프레임 안에 맞고, mix와 fallback의 카메라음 표식도 원본 시각에 남는가. 녹음이 카메라 오디오보다 늦게 시작해 출력 앞을 무음으로 채우는 경우에도 클릭이 맞는가. 영상이 늦게 시작하는 원본의 기존 배치도 유지되는가
+- 카메라 오디오가 ffprobe 기본 탐색 범위 밖(6초)에서 시작하는 MKV(PCM)·WebM(Opus) 원본을 replace, mix, fallback으로 렌더해도 외부 녹음 클릭이 흰 프레임과 반 프레임 안에 맞는가. MKV(AAC)를 포함해 mix·fallback의 카메라음 표식이 원본 시각에 남는가. 원본마다 기본 ffprobe가 오디오 시작을 0으로 보고한다는 재현 전제를 먼저 확인한다
 - 회전·상하 반전 display matrix, HLG, BT.601 원본은 `auto`에서 재인코딩되고, `copy`에서는 출력 없이 `error`가 되는가
 - `encode`가 회전·HLG 원본에 기존 변환을 적용하고, full range 8-bit 원본의 Y 값을 10-bit limited range로 실제 변환하는가
 - 원본/외부 볼륨 override와 HP80 mix가 합산 뒤 static gain·AAC 재검증을 통과하는가
