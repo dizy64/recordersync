@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from recordersync.matching import MatchOptions, match_video_features
-from recordersync.media import FFmpegTools, MediaError, discover_audio_files
+from recordersync.media import FFmpegTools, MediaError, discover_audio_files, extract_camera_features
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.render import (
     MixPolicy,
@@ -79,7 +79,7 @@ def match_videos(
                 match_video_features(
                     path,
                     duration_seconds,
-                    resolved_tools.extract_features(path),
+                    extract_camera_features(resolved_tools, video),
                     timelines,
                     options,
                 )

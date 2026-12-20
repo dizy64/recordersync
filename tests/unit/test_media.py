@@ -21,6 +21,7 @@ from recordersync.media import (
     VideoInfo,
     discover_audio_files,
     discover_video_files,
+    extract_camera_features,
     is_source_media_file,
     opened_file_identity,
 )
@@ -440,6 +441,23 @@ def test_영상_분석은_오디오_채널_수가_없으면_거부한다(tmp_pat
         pytest.raises(MediaError, match="Invalid audio channels"),
     ):
         FFmpegTools().probe_video(video)
+
+
+@pytest.mark.parametrize(
+    ("name", "container_format", "mapping"),
+    [("clip.mov", _MATROSKA, ["0:a:0"]), ("clip.mkv", _MOV, [])],
+)
+def test_카메라_특징_추출은_실제_컨테이너가_매트로스카일_때만_첫_트랙을_지정한다(
+    name: str, container_format: str, mapping: list[str]
+) -> None:
+    video = VideoInfo(Path(name), 1, 1920, 1080, True, container_format=container_format)
+    pcm = np.linspace(-1, 1, 8_000, dtype="<f4").tobytes()
+    completed = CompletedProcess(["ffmpeg"], 0, stdout=pcm, stderr=b"")
+    with patch("recordersync.media.subprocess.run", return_value=completed) as run:
+        extract_camera_features(FFmpegTools(), video)
+
+    command = run.call_args.args[0]
+    assert [command[i + 1] for i, arg in enumerate(command) if arg == "-map"] == mapping
 
 
 def test_특징_추출은_부동소수점_PCM을_디코딩한다() -> None:

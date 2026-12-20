@@ -14,6 +14,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from recordersync.api import discover_sessions, match_videos
+
 from .conftest import probe_media, probe_video_timestamps, run_command
 
 pytestmark = pytest.mark.e2e
@@ -601,6 +603,65 @@ def test_마지막_영상_프레임_뒤에_시작한_카메라_오디오는_렌�
 
 
 _MATROSKA_SOURCES = pytest.mark.parametrize("container", ["mkv", "webm"])
+
+
+@pytest.fixture
+def two_track_mkv(tmp_path: Path, offset_project: _OffsetProject) -> Path:
+    del offset_project  # FFmpeg 설치 여부를 확인한다.
+    # 같은 녹음에서 첫 트랙은 8초부터 잘라 화면 6초에, 기본 트랙은 2초부터 잘라 화면 0초에 놓는다.
+    # 두 트랙의 내용은 동기화돼도 기본 트랙으로 매칭한 뒤 첫 트랙의 지연을 적용하면 클릭이 6초 늦어진다.
+    source = tmp_path / "two-tracks.mkv"
+    video, flash = _flash_video(12, 3)
+    _ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        video,
+        "-f",
+        "lavfi",
+        "-i",
+        _RECORDER_NOISE,
+        "-filter_complex",
+        f"[0:v]{flash}[v];[1:a]asplit[first][second];"
+        "[first]atrim=start=8:end=14,asetpts=PTS-STARTPTS+6/TB[a0];"
+        "[second]atrim=start=2:end=14,asetpts=PTS-STARTPTS[a1]",
+        "-map",
+        "[v]",
+        "-map",
+        "[a0]",
+        "-map",
+        "[a1]",
+        *_H264,
+        "-c:a",
+        "pcm_s16le",
+        "-disposition:a:0",
+        "0",
+        "-disposition:a:1",
+        "default",
+        str(source),
+    )
+    return source
+
+
+def test_매트로스카_기본_트랙이_달라도_매칭과_시작_보정은_첫_오디오를_쓴다(
+    two_track_mkv: Path,
+    offset_project: _OffsetProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+) -> None:
+    match = processed(two_track_mkv.parent, "replace", "auto").match(two_track_mkv)
+    assert match["status"] == "matched"
+    output = Path(match["output"])
+    assert _flash_seconds(output) == pytest.approx(3.0, abs=0.001)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(3.0, abs=_SYNC_TOLERANCE_SECONDS)
+    assert match["external_start_seconds"] == pytest.approx(8.0, abs=0.001)
+
+
+def test_공개_API도_매트로스카_기본_트랙이_달라도_첫_오디오로_매칭한다(
+    two_track_mkv: Path, offset_project: _OffsetProject
+) -> None:
+    sessions = discover_sessions(offset_project.audio_dir)
+    (match,) = match_videos([two_track_mkv], sessions)
+    assert match.external_start_seconds == pytest.approx(8.0, abs=0.001)
 
 
 def _matroska_marker_seconds(pcm_source: Path) -> float:

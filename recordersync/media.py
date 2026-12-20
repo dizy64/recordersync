@@ -284,9 +284,16 @@ def _first_frame_seconds(payload: dict[str, Any]) -> float | None:
     return None
 
 
-def _is_matroska(file_format: dict[str, Any]) -> bool:
+def _is_matroska(container_format: str | None) -> bool:
     # ffprobe는 MKV와 WebM을 같은 demuxer 이름 "matroska,webm"으로 보고한다.
-    return "matroska" in str(file_format.get("format_name", "")).split(",")
+    return "matroska" in (container_format or "").split(",")
+
+
+def extract_camera_features(tools: FFmpegTools, video: VideoInfo) -> FloatArray:
+    # Matroska에서 FFmpeg가 다른 기본 트랙을 고르면 그 매칭에 첫 트랙의 시작 지연을 잘못 적용하게 된다.
+    if _is_matroska(video.container_format):
+        return tools.extract_features(video.path, first_audio=True)
+    return tools.extract_features(video.path)
 
 
 class FFmpegTools:
@@ -371,8 +378,9 @@ class FFmpegTools:
             file_format.get("duration", video_stream.get("duration")),
             "duration",
         )
+        container_format = _optional_text(file_format.get("format_name"))
         audio_start_seconds = _audio_start_seconds(path, file_format, video_stream, audio_stream)
-        if audio_start_seconds == 0 and audio_stream is not None and _is_matroska(file_format):
+        if audio_start_seconds == 0 and audio_stream is not None and _is_matroska(container_format):
             audio_start_seconds = self._matroska_audio_start_seconds(path, file_format, video_stream)
         return VideoInfo(
             path=path,
@@ -382,7 +390,7 @@ class FFmpegTools:
             has_audio=audio_stream is not None,
             color_transfer=(str(video_stream["color_transfer"]) if video_stream.get("color_transfer") else None),
             audio_channels=audio_channels,
-            container_format=_optional_text(file_format.get("format_name")),
+            container_format=container_format,
             video_codec=_optional_text(video_stream.get("codec_name")),
             video_codec_tag=_optional_text(video_stream.get("codec_tag_string")),
             has_display_transform=_has_display_transform(video_stream),
@@ -426,13 +434,14 @@ class FFmpegTools:
         container_start = _optional_seconds(file_format.get("start_time"), "start_time")
         return _audio_offset(path, first_frame, 0.0 if container_start is None else container_start, video_stream)
 
-    def extract_features(self, path: Path) -> FloatArray:
+    def extract_features(self, path: Path, *, first_audio: bool = False) -> FloatArray:
         command = [
             self.ffmpeg_path,
             "-v",
             "error",
             "-i",
             str(path),
+            *(("-map", "0:a:0") if first_audio else ()),
             "-vn",
             "-ac",
             "1",
