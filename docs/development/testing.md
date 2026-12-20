@@ -24,7 +24,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_report.py` | JSON v3, 음량과 auto mix 정책/측정/검증, 부분 구간/사용률, 추천 명령, 한국어·영어 목록 |
 | `test_recommendation.py` | 영상별/배치 replace·fallback 추천과 보수적인 보류 경계 |
 | `test_check_markdown_links.py` | 로컬 링크, 외부 URL, 코드 블록, 저장소 이탈, CLI 오류 목록 |
-| `test_check_release_version.py` | 프로젝트·패키지·릴리스 태그 버전 일치와 오류 진단 |
+| `test_check_release_version.py` | 프로젝트·패키지·잠금 파일·태그 일치, 다음 버전 계산과 중복 반영 방지 |
 | `test_report_json_schema.py` | Draft 2020-12 적합성, 실제 payload, 문서 예시, 잘못된 상태·미지 필드 거부 |
 | `e2e/test_cli_pipeline.py` | 분할 WAV, 세로 해상도/FPS, VFR 프레임 타임스탬프, conservative/auto 안전 mix·다중 구간 fallback 렌더, 반복 끝 구간 drift 차단 |
 

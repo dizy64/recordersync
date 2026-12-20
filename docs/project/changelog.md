@@ -1,6 +1,6 @@
 # 변경 이력
 
-RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 기록한다. GitHub Release의 자동 생성 노트는 커밋·PR 탐색용이며, 이 문서를 제품 변경의 요약 정본으로 사용한다.
+RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 기록한다. 이 문서를 제품 변경의 요약 정본으로 사용하고, [릴리스 절차](../operations/releasing.md)에 따라 버전별 한국어 노트를 작성해 GitHub Release에 게시한다.
 
 ## Unreleased
 

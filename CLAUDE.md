@@ -4,7 +4,7 @@
 
 ## 변경 범위에 맞는 근거
 
-- 작업은 최신 `main` 기반의 [전용 worktree](CONTRIBUTING.md)에서 진행한다. 기존 작업용 worktree가 있으면 재사용한다. 문서도 작업 브랜치와 PR을 거친다. `main`에 직접 commit·push·merge하지 않는다.
+- 작업은 최신 `main`에서 만든 공유 브랜치 `release/next` 기반의 [전용 worktree](CONTRIBUTING.md)에서 진행한다. 기존 작업용 worktree가 있으면 재사용한다. 문서도 작업 브랜치와 PR을 거친다. `main`에 직접 commit·push·merge하지 않는다.
 - 제품 범위·원본 보호는 [제품 정책](docs/product/concept.md), 매칭·렌더·성능은 [아키텍처](docs/design/architecture.md), 회귀 검증과 대역은 [테스트 전략](docs/development/testing.md)에서 관련 부분을 확인한다.
 - 기존 작업을 이을 때는 [인수인계](docs/project/handoff.md), 설치·운영은 [운영 가이드](docs/operations/guide.md), JSON 변경은 [리포트 계약](docs/reference/report-schema.md), 개인정보·취약점은 [보안 정책](SECURITY.md)을 확인한다.
 
@@ -24,7 +24,9 @@
 - `analyze`의 처리 모드 추천은 안내만 제공한다. 추천이 process 모드, 종료 코드, 렌더 허용 여부를 자동으로 바꾸면 안 된다.
 - 분석 `--report`의 재사용 입력은 경로·size·mtime을 검증하며, 불일치 시 조용히 재분석하지 않고 실패한다.
 - `REPORT_VERSION`이나 JSON 필드 계약을 변경하면 버전별 JSON Schema와 실제 payload 검증 테스트를 함께 갱신한다.
-- release 태그는 main 병합 커밋에만 생성하며 `pyproject.toml`, `recordersync.__version__`, `v<version>` 태그가 모두 일치해야 한다.
+- 개별 작업 PR의 대상은 `release/next`다. 프로젝트 버전과 태그를 유지하고 사용자 변경은 [변경 이력](docs/project/changelog.md)의 Unreleased에 기록한다.
+- [릴리스 절차](docs/operations/releasing.md)에 따라 `main`에서 Release를 수동 실행한다. `preview`로 변경 범위를 확인하고 한국어 노트 `docs/releases/vX.Y.Z.md`를 준비한 뒤 `prepare`로 `pyproject.toml`, `recordersync.__version__`, `uv.lock`의 프로젝트 버전을 한 번만 함께 올린다.
+- `release/next` → `main` 릴리스 PR 병합 후 해당 `main` 커밋의 CI 성공과 게시 승인을 확인하고 `publish`로 그 커밋에만 `vX.Y.Z` 태그와 GitHub Release를 만든다. 게시 확인까지 브랜치를 보존하고 기존 태그는 옮기지 않는다.
 - 원본/외부 오디오 볼륨은 각각 0.0–1.0이다. mix 기본값은 카메라 1.0, 외부 `10^(-12/20)`, 외부 HP80이며 사용자가 두 볼륨과 HPF를 덮어쓸 수 있다. fallback은 양쪽 1.0이고 replace에서는 카메라 볼륨을 적용하지 않는다.
 - mix는 합산 뒤 `-16 LUFS`, `-1 dBTP`, stereo, `0.5 LU` 허용 오차의 음량 안전 정책을 기본 적용한다. replace는 네 값을 모두 명시할 때만 활성화한다. 동적 처리를 자동 적용하지 않고 최종 AAC 재검증 실패 파일을 게시하지 않는다.
 
@@ -50,5 +52,5 @@
 - 정책 변경은 I/O와 분리해 관련 단위 테스트에서 의도한 실패를 먼저 확인하고 최소 구현 후 다시 검증한다. 문서 변경은 diff와 링크, 언급한 명령·계약의 실제 동작을 대조한다. 변동하는 테스트 수나 커버리지는 지침에 고정하지 않는다.
 - `bash scripts/check.sh`로 Ruff, strict mypy, 문서 링크·버전, 단위 테스트, 의존성 감사와 패키지 빌드를 확인한다. 알고리즘 변경은 전체 테스트와 `uv run python scripts/benchmark_matcher.py`도 실행한다.
 - 실제 CLI·코덱 경계는 `bash scripts/test-e2e.sh`로 검증한다. 임시 디렉터리의 고정 seed 합성 미디어만 사용하고 사용자 파일과 네트워크에 접근하지 않는다.
-- PR에는 변경 이유와 검증 근거, 관련 성능·데이터 안전 영향과 남은 위험을 기록한다. 최신 main 기준 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과와 리뷰 대화 해소를 확인하고 GitHub PR에서 병합한다. 병합 후 작업 브랜치를 정리한다.
+- PR에는 변경 이유와 검증 근거, 관련 성능·데이터 안전 영향과 남은 위험을 기록한다. 최신 대상 브랜치 기준 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과와 리뷰 대화 해소를 확인하고 GitHub PR에서 병합한다. 병합 후 개별 작업 브랜치를 정리한다.
 - 긴급 상황에도 보호 규칙을 우회하지 않는다. 보호 설정 변경이 필요하면 이유와 복구 시점을 먼저 기록하고 별도 승인을 받는다.

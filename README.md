@@ -333,6 +333,10 @@ bash scripts/install-hooks.sh
 
 비즈니스 로직 테스트는 FFmpeg와 파일 I/O를 목/스텁으로 격리한 단위 테스트입니다. 별도 E2E는 임시 디렉터리에 공개 가능한 합성 미디어만 만들며 실제 CLI와 FFmpeg로 분할 오디오 매칭, 세로 해상도/FPS, 렌더와 리포트를 검증합니다.
 
+## 릴리스
+
+개별 작업은 버전을 유지한 채 `release/next`에 모읍니다. **Actions → Release → Run workflow**에서 `main`을 선택해 `preview`로 다음 버전을 확인하고, 한국어 릴리스 노트를 준비한 뒤 `prepare`로 버전을 한 번 올립니다. 릴리스 PR 병합과 `main` CI 통과 후 `publish`를 실행하면 태그와 함께 검토한 노트, wheel과 소스 배포 파일이 게시됩니다. 입력값과 실패 시 복구 방법은 [릴리스 절차](docs/operations/releasing.md)를 참고하세요.
+
 ## 문서
 
 - [제품 컨셉](docs/product/concept.md)

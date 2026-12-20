@@ -16,25 +16,26 @@ uv run recordersync --version
 
 ## Worktree 규칙
 
-코드나 문서를 변경할 때 main 작업 트리에서 직접 수정하지 않는다.
+코드와 문서는 [릴리스 절차](docs/operations/releasing.md)에 따라 이번 주기의 `release/next`에서 분기한다. 개별 작업은 프로젝트 버전을 유지하고 사용자에게 보이는 변화는 [변경 이력](docs/project/changelog.md)의 Unreleased에 적는다.
 
 ```bash
+git fetch origin
 mkdir -p ../.worktrees/recordersync
 git worktree add -b feat/short-name \
-  ../.worktrees/recordersync/short-name main
+  ../.worktrees/recordersync/short-name origin/release/next
 cd ../.worktrees/recordersync/short-name
 ```
 
-완료 후 브랜치를 push하고 PR의 필수 CI가 통과한 뒤 GitHub에서 병합한다. 로컬에서 `main`으로 직접 병합하거나 push하지 않는다.
+승인된 범위에서 브랜치를 push하고 최신 대상 브랜치 기준 필수 CI와 자동 리뷰, 미해결 대화가 없음을 확인한 뒤 GitHub에서 병합한다. 로컬에서 `main`으로 직접 병합하거나 push하지 않는다.
 
 ```bash
 git push -u origin feat/short-name
-gh pr create --fill
+gh pr create --base release/next --fill
 gh pr checks --watch
 gh pr merge --delete-branch
 
 cd /path/to/recordersync
-git pull --ff-only origin main
+git fetch origin
 git worktree remove ../.worktrees/recordersync/short-name
 git worktree prune
 ```
@@ -126,7 +127,7 @@ Preserve logical offsets across recorder chunks
 Document global uv tool installation workflow
 ```
 
-PR에는 문제와 범위, RED 재현, 테스트 결과, 성능·보안·데이터 영향, 남은 위험을 적는다. `.github/pull_request_template.md` 체크리스트를 모두 확인한다. `main` 보호 규칙은 PR, 최신 main 기준 필수 CI, 미해결 대화 해소를 요구한다. 버전 배포는 [릴리스 절차](docs/operations/releasing.md)에 따라 release 브랜치를 main에 병합한 뒤 main 병합 커밋에 태그를 생성한다.
+PR에는 문제와 범위, RED 재현, 테스트 결과, 성능·보안·데이터 영향, 남은 위험을 적는다. `.github/pull_request_template.md` 체크리스트를 모두 확인한다. `main` 보호 규칙은 PR, 최신 main 기준 필수 CI, 미해결 대화 해소를 요구한다. 배포할 때는 `release/next`에서 `main`으로 릴리스 PR 하나를 연다. 병합 후 `main` CI까지 통과하면 게시 승인 범위에서 Release의 `publish`를 실행한다.
 
 ## 완료 정의
 
