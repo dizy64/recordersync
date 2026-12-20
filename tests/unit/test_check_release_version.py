@@ -125,3 +125,18 @@ def test_버전_파일이_링크이면_준비_전에_거부한다(tmp_path: Path
     assert main(["--root", str(tmp_path), "v0.4.0", "--next", "patch", "--prepare", "0.4.1"]) == 1
     assert target.read_bytes() == before
     assert 'version = "0.4.0"' in (tmp_path / "pyproject.toml").read_text()
+
+
+def test_준비는_타입_표기와_주석을_보존한다(tmp_path: Path) -> None:
+    _write_versions(tmp_path, project="0.4.0", package="0.4.0")
+    init = tmp_path / "recordersync" / "__init__.py"
+    init.write_text('__version__: str = "0.4.0"  # 제품 버전\n')
+    assert main(["--root", str(tmp_path), "v0.4.0", "--next", "patch", "--prepare", "0.4.1"]) == 0
+    assert init.read_text() == '__version__: str = "0.4.1"  # 제품 버전\n'
+
+
+def test_패키지_버전을_중복_선언하면_거부한다(tmp_path: Path) -> None:
+    _write_versions(tmp_path, project="0.4.0", package="0.4.0")
+    (tmp_path / "recordersync" / "__init__.py").write_text('__version__ = "0.4.0"\n__version__ = "0.3.0"\n')
+    with pytest.raises(ValueError, match="__version__"):
+        validate_release_version(tmp_path, "v0.4.0")

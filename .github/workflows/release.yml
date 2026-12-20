@@ -48,6 +48,10 @@ jobs:
           current=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           next=$(python3 -I scripts/check_release_version.py "v$current" --next "$PART")
           git merge-base --is-ancestor "refs/tags/v$current" "$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/tags/v$next"; then
+            echo "::error::v$next 태그가 이미 있습니다. 기존 태그와 배포 이력을 확인하세요."
+            exit 1
+          fi
           candidate=$GITHUB_SHA
           if git show-ref --verify --quiet refs/remotes/origin/release/next; then
             candidate=$(git rev-parse refs/remotes/origin/release/next)
@@ -69,7 +73,7 @@ jobs:
             fi
             cd "$RUNNER_TEMP/candidate"
             notes="docs/releases/v$next.md"
-            test ! -L docs && test ! -L docs/releases && test ! -L "$notes" || exit 1
+            [[ ! -L docs && ! -L docs/releases && ! -L "$notes" ]] || exit 1
             grep -q '[^[:space:]]' "$notes"
             echo "current=$current" >> "$GITHUB_OUTPUT"
             echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
@@ -138,7 +142,7 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           python3 -I scripts/check_release_version.py "v$VERSION"
           notes="docs/releases/v$VERSION.md"
-          test ! -L docs && test ! -L docs/releases && test ! -L "$notes" || exit 1
+          [[ ! -L docs && ! -L docs/releases && ! -L "$notes" ]] || exit 1
           grep -q '[^[:space:]]' "$notes"
           uv sync --locked
           bash scripts/check.sh

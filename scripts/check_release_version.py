@@ -22,9 +22,16 @@ def _project_version(root: Path) -> str:
     return version
 
 
-def _package_version(root: Path) -> str:
+def _package_version(root: Path) -> ast.Constant:
     source = (root / "recordersync" / "__init__.py").read_text(encoding="utf-8")
     module = ast.parse(source)
+    assignments = [
+        node
+        for node in ast.walk(module)
+        if isinstance(node, ast.Name) and node.id == "__version__" and isinstance(node.ctx, ast.Store)
+    ]
+    if len(assignments) > 1:
+        raise ValueError("recordersync/__init__.py에 __version__ 선언이 여러 개 있습니다")
     for statement in module.body:
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
             target = statement.targets[0]
@@ -40,7 +47,7 @@ def _package_version(root: Path) -> str:
             and isinstance(value, ast.Constant)
             and isinstance(value.value, str)
         ):
-            return value.value
+            return value
     raise ValueError("recordersync/__init__.py에서 __version__ 선언을 찾을 수 없습니다")
 
 
@@ -52,7 +59,7 @@ def validate_release_version(root: Path, tag: str | None = None) -> str:
             raise ValueError(f"버전 파일 경로에 심볼릭 링크를 사용할 수 없습니다: {name}")
 
     project_version = _project_version(root)
-    package_version = _package_version(root)
+    package_version = _package_version(root).value
     if project_version != package_version:
         raise ValueError(f"버전 불일치: pyproject.toml {project_version}, recordersync {package_version}")
 
@@ -82,10 +89,16 @@ def _next_version(current: str, part: str) -> str:
 
 def _prepare(root: Path, current: str, version: str) -> None:
     # 세 파일의 기존 선언을 모두 확인한 뒤 프로젝트 버전만 교체한다.
-    updates = {}
+    init = root / "recordersync/__init__.py"
+    literal = _package_version(root)
+    lines = init.read_bytes().splitlines(keepends=True)
+    if literal.lineno != literal.end_lineno or literal.end_col_offset is None:
+        raise ValueError("__version__ 값은 한 줄에 선언해야 합니다")
+    line = lines[literal.lineno - 1]
+    lines[literal.lineno - 1] = line[: literal.col_offset] + f'"{version}"'.encode() + line[literal.end_col_offset :]
+    updates = {init: b"".join(lines)}
     for name, field in (
         ("pyproject.toml", "version"),
-        ("recordersync/__init__.py", "__version__"),
         ("uv.lock", 'name = "recordersync"\nversion'),
     ):
         path = root / name
