@@ -275,13 +275,12 @@ def _audio_offset(path: Path, audio_start: float, container_start: float, video_
 
 
 def _first_frame_seconds(payload: dict[str, Any]) -> float | None:
-    frames = payload.get("frames", [])
-    if not isinstance(frames, list):
+    frames = payload.get("frames")
+    if not isinstance(frames, list) or not frames or not isinstance(frames[0], dict):
         return None
-    for frame in frames:
-        if isinstance(frame, dict) and frame.get("pts_time") not in (None, "N/A"):
-            return _optional_seconds(frame["pts_time"], "audio frame pts_time")
-    return None
+    # 뒤 프레임의 시각을 쓰면 이미 디코딩된 샘플 길이만큼 보정이 늦어진다.
+    pts = frames[0].get("pts_time")
+    return None if pts == "N/A" else _optional_seconds(pts, "audio frame pts_time")
 
 
 def _is_matroska(container_format: str | None) -> bool:
@@ -414,7 +413,7 @@ class FFmpegTools:
         시각을 읽는다.
         읽는 양은 그 오디오의 지연에 비례하고 상한이 없어, 아주 늦거나 패킷이 없는 오디오는 FFPROBE_TIMEOUT_SECONDS에
         닿아 영상이 오류가 될 수 있다. 렌더 ffmpeg는 기본 탐색 범위로 연 입력의 컨테이너 시작을 빼고 그 값이 없으면
-        빼지 않으므로 같은 기준으로 차이를 구한다. 첫 프레임을 얻지 못하면 기존처럼 0이다.
+        빼지 않으므로 같은 기준으로 차이를 구한다. 첫 프레임의 시각을 얻지 못하면 기존처럼 0이다.
         """
 
         payload = self._probe(

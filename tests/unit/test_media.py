@@ -332,13 +332,16 @@ def test_매트로스카_영상은_시작_차이가_0이면_첫_디코딩_프레
     assert all(call.kwargs["timeout"] == FFPROBE_TIMEOUT_SECONDS for call in run.call_args_list)
 
 
-def test_매트로스카_영상은_첫_디코딩_프레임이_없으면_시작_차이를_0으로_둔다(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pts_times", [(), ("N/A", "0.042000")])
+def test_매트로스카_영상은_첫_디코딩_프레임의_시각이_없으면_시작_차이를_0으로_둔다(
+    tmp_path: Path, pts_times: tuple[str, ...]
+) -> None:
     video = tmp_path / "clip.webm"
     video.touch()
 
     with patch(
         "recordersync.media.subprocess.run",
-        side_effect=[_started_probe(_MATROSKA, "0.000000", "0.000000", "0.000000"), _first_audio_frames()],
+        side_effect=[_started_probe(_MATROSKA, "0.000000", "0.000000", "0.000000"), _first_audio_frames(*pts_times)],
     ) as run:
         info = FFmpegTools().probe_video(video)
 
