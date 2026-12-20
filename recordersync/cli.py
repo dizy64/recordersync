@@ -123,7 +123,7 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
         "--report",
         type=Path,
         default=None,
-        help="JSON 리포트 저장 경로(영상·오디오 확장자와 원본 미디어를 가리키는 경로는 거부)",
+        help="JSON 리포트 저장 경로(일반 파일은 .json 확장자만 허용, 원본 미디어를 가리키는 경로는 거부)",
     )
     input_output.add_argument(
         "--report-language",
@@ -566,6 +566,19 @@ def _ensure_report_keeps_sources(
         raise ValueError(REPORT_SOURCE_OVERWRITE_REASON)
 
 
+def _ensure_report_uses_json_name(report_path: Path | None) -> None:
+    """일반 파일 리포트는 .json 이름만 허용한다.
+
+    원본 폴더의 .LRV·.THM 같은 카메라 부속 파일은 원본 보호 대상 확장자가 아니어서 리포트로 교체될 수 있다.
+    FIFO·소켓·터미널·/dev/null은 교체하지 않고 직접 쓰므로 process substitution처럼 이름을 고를 수 없는
+    대상도 그대로 허용한다. 원본 폴더의 미디어를 가리키는 경로가 더 구체적인 사유를 받도록 분석 전 원본 보호 검사
+    뒤에 호출한다.
+    """
+
+    if report_path is not None and not is_special_file(report_path) and report_path.suffix.casefold() != ".json":
+        raise ValueError("--report must use the .json extension")
+
+
 def _validate_auto_mix_options(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
@@ -670,6 +683,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         _ensure_report_location(args, report_path, output_dir)
         _ensure_report_keeps_sources(report_path, (args.video_dir, audio_dir))
+        _ensure_report_uses_json_name(report_path)
         bundle = _analysis_bundle(
             args,
             pipeline,

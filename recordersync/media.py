@@ -23,6 +23,12 @@ SUPPORTED_AUDIO_EXTENSIONS = frozenset({".aac", ".aif", ".aiff", ".flac", ".m4a"
 SUPPORTED_VIDEO_EXTENSIONS = frozenset({".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mts", ".webm"})
 SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
+# macOS가 exFAT처럼 확장 속성을 저장하지 못하는 볼륨에 만드는 AppleDouble 파일(`._<원래 이름>`)은
+# 원본과 확장자가 같지만 미디어가 아니므로 탐색하지 않는다. 사용자가 숨긴 다른 `.` 파일은 원본일 수 있어 탐색한다.
+# 원본 폴더 안 출력 자리와 리포트 경로 판정은 탐색 목록이 아니라 폴더 기준이라 이 파일도 원본으로 보호한다.
+# 탐색 목록 기준인 다른 폴더 링크 출력 비교에서는 빠지지만, 출력은 원자 교체라 이 파일 내용은 바뀌지 않는다.
+_APPLEDOUBLE_PREFIX = "._"
+
 FFPROBE_TIMEOUT_SECONDS = 30.0
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
@@ -78,7 +84,11 @@ def _discover_files(directory: Path, extensions: frozenset[str]) -> list[Path]:
     if not directory.is_dir():
         raise FileNotFoundError(f"Directory not found: {directory}")
     return sorted(
-        (path for path in directory.iterdir() if path.is_file() and path.suffix.casefold() in extensions),
+        (
+            path
+            for path in directory.iterdir()
+            if path.is_file() and path.suffix.casefold() in extensions and not path.name.startswith(_APPLEDOUBLE_PREFIX)
+        ),
         key=lambda path: natural_sort_key(path.name),
     )
 

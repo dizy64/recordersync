@@ -147,6 +147,38 @@ def test_파이프라인_분석은_세션을_찾고_영상과_매칭한다(tmp_p
     ]
 
 
+def test_오디오_폴더를_생략한_분석은_같은_폴더의_AppleDouble_파일을_probe하지_않는다(tmp_path: Path) -> None:
+    # CLI는 --audio-dir을 생략하면 VIDEO_DIR를 오디오 폴더로도 넘긴다.
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    audio_path = media_dir / "REC_001.WAV"
+    video_path = media_dir / "clip.mov"
+    for path in (audio_path, video_path, media_dir / "._REC_001.WAV", media_dir / "._clip.mov"):
+        path.touch()
+    video_features, session_features = _features()
+    tools = MagicMock(spec=FFmpegTools)
+    tools.probe_audio.return_value = AudioChunk(audio_path, 35, 48_000, 2, "pcm_f32le", None)
+    tools.build_session_timeline.return_value = FeatureTimeline("session-001", session_features, 0.05)
+    tools.probe_video.return_value = VideoInfo(video_path, 5, 3840, 2160, True, "bt709")
+    tools.extract_features.return_value = video_features
+    selection_callback = MagicMock()
+
+    bundle = RecorderSyncPipeline(tools=tools).analyze(
+        media_dir,
+        media_dir,
+        match_options=MatchOptions(min_confidence=0.7),
+        selection_callback=selection_callback,
+    )
+
+    assert selection_callback.call_args_list == [
+        call("audio", (audio_path,)),
+        call("video", (video_path,)),
+    ]
+    tools.probe_audio.assert_called_once_with(audio_path)
+    tools.probe_video.assert_called_once_with(video_path)
+    assert [(match.video_path, match.status) for match in bundle.matches] == [(video_path, MatchStatus.MATCHED)]
+
+
 def test_파이프라인은_카메라_오디오가_없는_영상을_오류로_표시한다(tmp_path: Path) -> None:
     audio_dir = tmp_path / "audio"
     video_dir = tmp_path / "video"
@@ -398,6 +430,78 @@ def test_파이프라인_자동_mix_추천_전용은_분석만_하고_렌더하�
     assert report.matches[0].status is MatchStatus.MATCHED
     assert report.matches[0].output_path == tmp_path / "clip.mp4"
     assert report.mix_recommendations == (recommendation,)
+
+
+def _late_camera_audio_bundle(recording_seconds: float) -> AnalysisBundle:
+    # 카메라 오디오가 0.5초 늦게 시작하므로 녹음 3초부터 일치한 10초 영상은 녹음 2.5초부터 12.5초까지 읽는다.
+    video = VideoInfo(Path("clip.mov"), 10, 3840, 2160, True, audio_channels=2, audio_start_seconds=0.5)
+    session = RecordingSession(
+        "session-001",
+        (AudioChunk(Path("REC.wav"), recording_seconds, 48_000, 1, "pcm_f32le", None),),
+    )
+    match = AudioMatch(
+        video.path,
+        10,
+        MatchStatus.MATCHED,
+        session_id=session.id,
+        external_start_seconds=3,
+        confidence=0.9,
+        segments=(AudioMatchSegment(session.id, 0, 3, 10, confidence=0.9),),
+    )
+    return AnalysisBundle((session,), (video,), (match,))
+
+
+def _passing_mix_recommendation() -> MixRecommendation:
+    source_levels = AudioLevelMetrics(2, 48_000, -12, 7, -1.1, -1, 10, "float_analysis")
+    source = MixSourceMetrics(source_levels, 0.2, 1_300, 0.8, -18)
+    return MixRecommendation(
+        camera=source,
+        external=source,
+        policy=DEFAULT_MIX_POLICY,
+        external_gain_db=-12,
+        reasons=("측정 기반 보수 감쇠",),
+    )
+
+
+def test_파이프라인_자동_mix_추천은_늦게_시작한_카메라_오디오에서_실제로_읽는_녹음_끝까지만_요구한다(
+    tmp_path: Path,
+) -> None:
+    recommendation = _passing_mix_recommendation()
+    mix_analyzer = MagicMock(spec=FFmpegMixAnalyzer)
+    mix_analyzer.recommend.return_value = recommendation
+
+    report = RecorderSyncPipeline(renderer=MagicMock(spec=FFmpegRenderer), mix_analyzer=mix_analyzer).process(
+        _late_camera_audio_bundle(12.5),
+        tmp_path,
+        mode=RenderMode.MIX,
+        mix_profile=MixProfile.AUTO,
+        recommend_mix_only=True,
+    )
+
+    analysis_plan = mix_analyzer.recommend.call_args.args[0]
+    assert analysis_plan.external_placements[0].seek_seconds == pytest.approx(2.5)
+    assert report.matches[0].status is MatchStatus.MATCHED
+    assert report.mix_recommendations == (recommendation,)
+
+
+def test_파이프라인_자동_mix_추천은_실제로_읽는_녹음_끝보다_짧은_녹음을_영상별_오류로_남긴다(
+    tmp_path: Path,
+) -> None:
+    mix_analyzer = MagicMock(spec=FFmpegMixAnalyzer)
+
+    report = RecorderSyncPipeline(renderer=MagicMock(spec=FFmpegRenderer), mix_analyzer=mix_analyzer).process(
+        _late_camera_audio_bundle(12.49),
+        tmp_path,
+        mode=RenderMode.MIX,
+        mix_profile=MixProfile.AUTO,
+        recommend_mix_only=True,
+    )
+
+    mix_analyzer.recommend.assert_not_called()
+    assert report.matches[0].status is MatchStatus.ERROR
+    assert report.mix_recommendations == (
+        MixRecommendation.failed("analysis setup error: render segment exceeds recording session duration"),
+    )
 
 
 def test_파이프라인_자동_mix_분석_실패는_영상별_오류로_격리한다(tmp_path: Path) -> None:
