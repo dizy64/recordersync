@@ -3,6 +3,7 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
+uv lock --check
 uv run ruff check recordersync tests scripts
 uv run ruff format --check recordersync tests scripts
 uv run python scripts/check_markdown_links.py

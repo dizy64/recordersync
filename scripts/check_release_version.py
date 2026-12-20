@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""릴리스 태그와 패키지 버전이 일치하는지 검사한다."""
+"""릴리스 버전 일치를 검사하고 다음 릴리스의 버전을 준비한다."""
 
 from __future__ import annotations
 
 import argparse
 import ast
+import re
 import sys
 import tomllib
 from collections.abc import Sequence
@@ -46,16 +47,56 @@ def _package_version(root: Path) -> str:
 def validate_release_version(root: Path, tag: str | None = None) -> str:
     """프로젝트·패키지와 선택적으로 태그 버전이 같으면 버전을 반환한다."""
 
+    for name in ("pyproject.toml", "recordersync", "recordersync/__init__.py", "uv.lock"):
+        if (root / name).is_symlink():
+            raise ValueError(f"버전 파일 경로에 심볼릭 링크를 사용할 수 없습니다: {name}")
+
     project_version = _project_version(root)
     package_version = _package_version(root)
     if project_version != package_version:
         raise ValueError(f"버전 불일치: pyproject.toml {project_version}, recordersync {package_version}")
+
+    with (root / "uv.lock").open("rb") as file:
+        packages = tomllib.load(file).get("package", [])
+    versions = [package.get("version") for package in packages if package.get("name") == "recordersync"]
+    if versions != [project_version]:
+        raise ValueError("uv.lock에 일치하는 recordersync 버전이 하나만 있어야 합니다")
 
     if tag is not None:
         expected_tag = f"v{project_version}"
         if tag != expected_tag:
             raise ValueError(f"릴리스 태그 {tag}가 예상 {expected_tag}와 다릅니다")
     return project_version
+
+
+def _next_version(current: str, part: str) -> str:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", current):
+        raise ValueError("릴리스 버전은 X.Y.Z 형식이어야 합니다")
+    major, minor, patch = map(int, current.split("."))
+    if part == "major":
+        return f"{major + 1}.0.0"
+    if part == "minor":
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def _prepare(root: Path, current: str, version: str) -> None:
+    # 세 파일의 기존 선언을 모두 확인한 뒤 프로젝트 버전만 교체한다.
+    updates = {}
+    for name, field in (
+        ("pyproject.toml", "version"),
+        ("recordersync/__init__.py", "__version__"),
+        ("uv.lock", 'name = "recordersync"\nversion'),
+    ):
+        path = root / name
+        data = path.read_bytes()
+        old = f'{field} = "{current}"'.encode()
+        if data.count(old) != 1:
+            raise ValueError(f"기존 버전 선언을 특정할 수 없습니다: {name}")
+        updates[path] = data.replace(old, f'{field} = "{version}"'.encode())
+    for path, content in updates.items():
+        path.write_bytes(content)
+    validate_release_version(root, f"v{version}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -67,13 +108,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path(__file__).resolve().parents[1],
         help="저장소 루트(기본: 이 스크립트의 저장소)",
     )
+    parser.add_argument("--next", choices=("major", "minor", "patch"), help="다음 버전만 출력")
+    parser.add_argument("--prepare", metavar="X.Y.Z", help="예상 버전과 일치하면 세 파일에 반영")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        version = validate_release_version(args.root.resolve(), args.tag)
+        root = args.root.resolve()
+        version = validate_release_version(root, args.tag)
+        if args.prepare is not None and not (args.tag and args.next):
+            raise ValueError("--prepare에는 현재 태그와 --next가 필요합니다")
+        if args.next:
+            candidate = _next_version(version, args.next)
+            if args.prepare is not None:
+                if candidate != args.prepare:
+                    raise ValueError(f"preview에서 확인한 버전 {candidate}을 입력하세요")
+                _prepare(root, version, candidate)
+            print(candidate)
+            return 0
     except (OSError, SyntaxError, tomllib.TOMLDecodeError, ValueError) as error:
         print(f"릴리스 버전 검사 실패: {error}", file=sys.stderr)
         return 1
