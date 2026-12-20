@@ -252,8 +252,8 @@ def _audio_start_seconds(
 ) -> float:
     """카메라 오디오 첫 샘플이 입력 컨테이너 시작에서 떨어진 시간.
 
-    FFmpeg는 입력 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이 출력 0초다.
-    시작 시각을 밝히지 않는 원본은 기존처럼 0초로 본다.
+    FFmpeg는 기본 탐색 범위로 연 입력의 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이
+    출력 0초다. 시작 시각을 밝히지 않는 원본은 기존처럼 0초로 본다.
     """
 
     if audio_stream is None:
@@ -262,6 +262,10 @@ def _audio_start_seconds(
     container_start = _optional_seconds(file_format.get("start_time"), "start_time")
     if audio_start is None or container_start is None:
         return 0.0
+    return _audio_offset(path, audio_start, container_start, video_stream)
+
+
+def _audio_offset(path: Path, audio_start: float, container_start: float, video_stream: dict[str, Any]) -> float:
     offset = max(0.0, audio_start - container_start)
     if offset > 0:
         # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝과 비교한다. 마지막 프레임 뒤에 시작한 오디오는
@@ -277,6 +281,18 @@ def _audio_start_seconds(
     return offset
 
 
+def _is_matroska(container_format: str | None) -> bool:
+    # ffprobe는 MKV와 WebM을 같은 demuxer 이름 "matroska,webm"으로 보고한다.
+    return "matroska" in (container_format or "").split(",")
+
+
+def extract_camera_features(tools: FFmpegTools, video: VideoInfo) -> FloatArray:
+    # Matroska에서 FFmpeg가 다른 기본 트랙을 고르면 그 매칭에 첫 트랙의 시작 지연을 잘못 적용하게 된다.
+    if _is_matroska(video.container_format):
+        return tools.extract_features(video.path, first_audio=True)
+    return tools.extract_features(video.path)
+
+
 class FFmpegTools:
     """외부 프로세스를 한 경계에 모은 FFmpeg/ffprobe 서비스."""
 
@@ -284,17 +300,7 @@ class FFmpegTools:
         self.ffmpeg_path = ffmpeg_path
         self.ffprobe_path = ffprobe_path
 
-    def _probe(self, path: Path) -> dict[str, Any]:
-        command = [
-            self.ffprobe_path,
-            "-v",
-            "error",
-            "-show_format",
-            "-show_streams",
-            "-of",
-            "json",
-            str(path),
-        ]
+    def _run_probe(self, path: Path, command: list[str]) -> str:
         try:
             result = subprocess.run(
                 command,
@@ -307,8 +313,22 @@ class FFmpegTools:
             raise MediaError(f"Timed out probing media: {path}") from exc
         if result.returncode != 0:
             raise MediaError(f"Failed to probe {path}: {result.stderr.strip()}")
+        return result.stdout
+
+    def _probe(self, path: Path) -> dict[str, Any]:
+        command = [
+            self.ffprobe_path,
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            str(path),
+        ]
+        output = self._run_probe(path, command)
         try:
-            payload = json.loads(result.stdout)
+            payload = json.loads(output)
         except json.JSONDecodeError as exc:
             raise MediaError(f"Invalid ffprobe JSON for {path}") from exc
         if not isinstance(payload, dict):
@@ -360,6 +380,10 @@ class FFmpegTools:
             file_format.get("duration", video_stream.get("duration")),
             "duration",
         )
+        container_format = _optional_text(file_format.get("format_name"))
+        audio_start_seconds = _audio_start_seconds(path, file_format, video_stream, audio_stream)
+        if audio_start_seconds == 0 and audio_stream is not None and _is_matroska(container_format):
+            audio_start_seconds = self._matroska_audio_start_seconds(path, file_format, video_stream)
         return VideoInfo(
             path=path,
             duration_seconds=duration,
@@ -368,22 +392,66 @@ class FFmpegTools:
             has_audio=audio_stream is not None,
             color_transfer=(str(video_stream["color_transfer"]) if video_stream.get("color_transfer") else None),
             audio_channels=audio_channels,
-            container_format=_optional_text(file_format.get("format_name")),
+            container_format=container_format,
             video_codec=_optional_text(video_stream.get("codec_name")),
             video_codec_tag=_optional_text(video_stream.get("codec_tag_string")),
             has_display_transform=_has_display_transform(video_stream),
             color_primaries=_optional_text(video_stream.get("color_primaries")),
             color_space=_optional_text(video_stream.get("color_space")),
-            audio_start_seconds=_audio_start_seconds(path, file_format, video_stream, audio_stream),
+            audio_start_seconds=audio_start_seconds,
         )
 
-    def extract_features(self, path: Path) -> FloatArray:
+    def _matroska_audio_start_seconds(
+        self,
+        path: Path,
+        file_format: dict[str, Any],
+        video_stream: dict[str, Any],
+    ) -> float:
+        """Matroska가 기본 탐색 범위 밖의 오디오 시작을 컨테이너 시작으로 보고하면 첫 샘플로 확인한다."""
+
+        # Opus pre-skip 등으로 처음 몇 패킷에서 샘플이 나오지 않을 수 있어 디코딩된 프레임 수를 제한한다.
+        # -copyts로 입력 시각을 유지하고 첫 프레임의 PTS만 마이크로초 단위로 받는다.
+        command = [
+            self.ffmpeg_path,
+            "-v",
+            "error",
+            "-nostdin",
+            "-copyts",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-frames:a",
+            "1",
+            "-enc_time_base:a",
+            "1:1000000",
+            "-stats_enc_pre",
+            "pipe:1",
+            "-stats_enc_pre_fmt",
+            "{pts}",
+            "-f",
+            "null",
+            "-",
+        ]
+        lines = self._run_probe(path, command).splitlines()
+        if not lines or lines[0] == "N/A":
+            return 0.0
+        try:
+            first_frame = int(lines[0]) / 1_000_000
+        except ValueError as exc:
+            raise MediaError(f"Invalid audio frame timestamp: {path}") from exc
+        # 렌더는 기본 probe의 시작 시각을 빼고 그 값이 없으면 빼지 않는다.
+        container_start = _optional_seconds(file_format.get("start_time"), "start_time")
+        return _audio_offset(path, first_frame, 0.0 if container_start is None else container_start, video_stream)
+
+    def extract_features(self, path: Path, *, first_audio: bool = False) -> FloatArray:
         command = [
             self.ffmpeg_path,
             "-v",
             "error",
             "-i",
             str(path),
+            *(("-map", "0:a:0") if first_audio else ()),
             "-vn",
             "-ac",
             "1",

@@ -16,6 +16,7 @@ from recordersync.media import (
     VideoInfo,
     discover_audio_files,
     discover_video_files,
+    extract_camera_features,
 )
 from recordersync.mix_analysis import (
     FFmpegMixAnalyzer,
@@ -362,7 +363,7 @@ class RecorderSyncPipeline:
                         )
                     )
                 else:
-                    features = self.tools.extract_features(video.path)
+                    features = extract_camera_features(self.tools, video)
                     matches.append(
                         match_video_features(
                             video.path,
