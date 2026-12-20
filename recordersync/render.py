@@ -99,7 +99,10 @@ _MIX_AUDIO_FILTER = "[camera][external]amix=inputs=2:duration=first:dropout_tran
 
 @dataclass(frozen=True, slots=True)
 class RenderSegment:
-    """영상의 한 구간에 배치할 외부 녹음 입력."""
+    """영상의 한 구간에 배치할 외부 녹음 입력.
+
+    읽는 녹음 범위는 카메라 오디오 시작 차이에 따라 달라지므로 녹음 길이 검증은 RenderPlan이 한다.
+    """
 
     session: RecordingSession
     video_start_seconds: float
@@ -116,9 +119,6 @@ class RenderSegment:
             raise ValueError("duration_seconds must be > 0")
         if not 0.5 <= self.tempo_ratio <= 2.0:
             raise ValueError("tempo_ratio must be in [0.5, 2.0]")
-        external_end = self.external_start_seconds + self.duration_seconds * self.tempo_ratio
-        if external_end > self.session.duration_seconds + 1e-6:
-            raise ValueError("render segment exceeds recording session duration")
 
     @property
     def video_end_seconds(self) -> float:
@@ -239,6 +239,19 @@ class RenderPlan:
             if segment.video_end_seconds > self.video.duration_seconds + 1e-6:
                 raise ValueError("render segment exceeds video duration")
             previous_end = segment.video_end_seconds
+        self._validate_recording_ranges()
+
+    def _validate_recording_ranges(self) -> None:
+        # 전체 일치 구간 길이는 영상 컨테이너 길이다. 카메라 오디오가 늦게 시작하면 구간이 시작 차이만큼 늦게
+        # 놓여 영상 끝 뒤로 밀린 부분(최대 시작 차이)은 출력에서 잘리므로 그 녹음은 요구하지 않는다. 앞당겨 읽는
+        # 위치와 앞 무음은 배치에 이미 반영되어 있다. 시작 차이가 0이면 구간 그대로의 녹음 범위를 요구한다.
+        audio_start = self.video.audio_start_seconds
+        for placement in self.external_placements:
+            unread_seconds = min(audio_start, max(0.0, placement.output_end_seconds - self.video.duration_seconds))
+            read_seconds = placement.duration_seconds - placement.lead_silence_seconds - unread_seconds
+            recording_end = placement.seek_seconds + read_seconds * placement.segment.tempo_ratio
+            if recording_end > placement.segment.session.duration_seconds + 1e-6:
+                raise ValueError("render segment exceeds recording session duration")
 
     def _validate_video_processing(self) -> None:
         if self.video_processing.method is None:
