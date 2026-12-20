@@ -13,7 +13,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_models.py` | 부분 구간 정렬·겹침·영상 경계 불변식 |
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
 | `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라 |
-| `test_media.py` | 탐색, ffprobe 파싱, PCM, 실패, 조각 frame padding |
+| `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, PCM, 실패, 조각 frame padding |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
 | `test_render.py` | 출력명·경로 안전, 다중 구간 폴백, 음량 분석/채널 정책, 최종 AAC 검증, 원자 출력 |
@@ -96,6 +96,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 ### CLI와 리포트
 
 - `--audio-dir` 생략 시 `VIDEO_DIR`가 분석에 전달되는가
+- 영상·레코더 폴더와 `--audio-dir`을 생략한 VIDEO_DIR의 AppleDouble(`._*`) 파일을 선택 목록과 probe에서 빼고, 그 밖의 숨김 파일은 계속 찾는가
 - `analyze`가 미디어를 쓰지 않는가
 - `process --dry-run`이 렌더러를 호출하지 않는가
 - 기본 `analyze`와 `process --mode fallback`이 부분 매칭을 활성화하고 `--full-only`이 분석의 부분 탐색을 생략하는가
