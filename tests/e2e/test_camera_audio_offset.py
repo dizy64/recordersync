@@ -664,6 +664,78 @@ def test_공개_API도_매트로스카_기본_트랙이_달라도_첫_오디오�
     assert match.external_start_seconds == pytest.approx(8.0, abs=0.001)
 
 
+@pytest.mark.parametrize("mode", ["mix", "fallback"])
+def test_매트로스카_두_번째_트랙이_기본이어도_첫_트랙의_카메라음이_남는다(
+    tmp_path: Path,
+    matroska_project: _MatroskaProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    mode: str,
+) -> None:
+    first = matroska_project.late_mkv if mode == "mix" else matroska_project.partial_mkv
+    source = tmp_path / "silent-default.mkv"
+    _ffmpeg(
+        "-i",
+        str(first),
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=48000:cl=mono:d=12",
+        "-map",
+        "0",
+        "-map",
+        "1:a",
+        "-c",
+        "copy",
+        "-disposition:a:0",
+        "0",
+        "-disposition:a:1",
+        "default",
+        str(source),
+    )
+    match = processed(tmp_path, mode, "auto").match(source)
+    assert match["status"] == ("matched" if mode == "mix" else "partial")
+    assert _tone_onset_seconds(Path(match["output"]), 3000) == pytest.approx(
+        _matroska_marker_seconds(first), abs=_SYNC_TOLERANCE_SECONDS
+    )
+
+
+def test_오퍼스가_앞의_네_패킷을_모두_건너뛰어도_첫_디코딩_프레임까지_읽는다(
+    tmp_path: Path,
+    offset_project: _OffsetProject,
+    matroska_project: _MatroskaProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+) -> None:
+    source = tmp_path / "long-preskip.webm"
+    _ffmpeg(
+        "-i",
+        str(matroska_project.late_webm),
+        "-c:v",
+        "copy",
+        "-c:a",
+        "libopus",
+        "-frame_duration",
+        "2.5",
+        str(source),
+    )
+    # FFmpeg가 직접 설정할 수 없는 10ms pre-skip을 이 테스트에서 합성한 WebM 헤더 두 곳에 같은 길이로 기록한다.
+    data = bytearray(source.read_bytes())
+    pre_skip = data.index(b"OpusHead") + 10
+    codec_delay = data.index(bytes.fromhex("56aa83")) + 3
+    assert int.from_bytes(data[pre_skip : pre_skip + 2], "little") == 120
+    assert int.from_bytes(data[codec_delay : codec_delay + 3], "big") == 2_500_000
+    data[pre_skip : pre_skip + 2] = (480).to_bytes(2, "little")
+    data[codec_delay : codec_delay + 3] = (10_000_000).to_bytes(3, "big")
+    source.write_bytes(data)
+
+    assert _start_time(source, "audio") == pytest.approx(0.0, abs=0.001)
+    match = processed(tmp_path, "replace", "auto").match(source)
+    assert match["status"] == "matched"
+    output = Path(match["output"])
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _flash_seconds(output), abs=_SYNC_TOLERANCE_SECONDS
+    )
+
+
 def _matroska_marker_seconds(pcm_source: Path) -> float:
     """원본 카메라음 표식의 컨테이너 시각.
 

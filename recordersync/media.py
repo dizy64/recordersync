@@ -24,9 +24,6 @@ SUPPORTED_VIDEO_EXTENSIONS = frozenset({".avi", ".m2ts", ".m4v", ".mkv", ".mov",
 SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
 FFPROBE_TIMEOUT_SECONDS = 30.0
-# Matroska 오디오 시작을 다시 읽을 때 디코딩할 카메라 오디오 패킷 수다. AAC priming이나 Vorbis 첫 패킷처럼
-# 소리를 내지 않는 패킷이 앞에 있어도 첫 디코딩 프레임을 얻도록 몇 개를 읽는다.
-MATROSKA_FIRST_AUDIO_PACKETS = 4
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
 FEATURE_HOP_SECONDS = 0.05
@@ -274,15 +271,6 @@ def _audio_offset(path: Path, audio_start: float, container_start: float, video_
     return offset
 
 
-def _first_frame_seconds(payload: dict[str, Any]) -> float | None:
-    frames = payload.get("frames")
-    if not isinstance(frames, list) or not frames or not isinstance(frames[0], dict):
-        return None
-    # 뒤 프레임의 시각을 쓰면 이미 디코딩된 샘플 길이만큼 보정이 늦어진다.
-    pts = frames[0].get("pts_time")
-    return None if pts == "N/A" else _optional_seconds(pts, "audio frame pts_time")
-
-
 def _is_matroska(container_format: str | None) -> bool:
     # ffprobe는 MKV와 WebM을 같은 demuxer 이름 "matroska,webm"으로 보고한다.
     return "matroska" in (container_format or "").split(",")
@@ -302,16 +290,7 @@ class FFmpegTools:
         self.ffmpeg_path = ffmpeg_path
         self.ffprobe_path = ffprobe_path
 
-    def _probe(self, path: Path, *, query: tuple[str, ...] = ("-show_format", "-show_streams")) -> dict[str, Any]:
-        command = [
-            self.ffprobe_path,
-            "-v",
-            "error",
-            *query,
-            "-of",
-            "json",
-            str(path),
-        ]
+    def _run_probe(self, path: Path, command: list[str]) -> str:
         try:
             result = subprocess.run(
                 command,
@@ -324,8 +303,22 @@ class FFmpegTools:
             raise MediaError(f"Timed out probing media: {path}") from exc
         if result.returncode != 0:
             raise MediaError(f"Failed to probe {path}: {result.stderr.strip()}")
+        return result.stdout
+
+    def _probe(self, path: Path) -> dict[str, Any]:
+        command = [
+            self.ffprobe_path,
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            str(path),
+        ]
+        output = self._run_probe(path, command)
         try:
-            payload = json.loads(result.stdout)
+            payload = json.loads(output)
         except json.JSONDecodeError as exc:
             raise MediaError(f"Invalid ffprobe JSON for {path}") from exc
         if not isinstance(payload, dict):
@@ -404,32 +397,40 @@ class FFmpegTools:
         file_format: dict[str, Any],
         video_stream: dict[str, Any],
     ) -> float:
-        """카메라 오디오의 첫 디코딩 프레임 시각으로 Matroska 원본의 시작 차이를 다시 구한다.
+        """Matroska가 기본 탐색 범위 밖의 오디오 시작을 컨테이너 시작으로 보고하면 첫 샘플로 확인한다."""
 
-        Matroska demuxer는 기본 탐색 범위(analyzeduration 5초, probesize 5MB) 안에서 첫 패킷을 읽지 못한
-        오디오의 start_time을 컨테이너 시작으로 채우고, 고비트레이트 원본에서는 시작 시각을 모두 비울 수 있다.
-        탐색 범위를 넓혀 다시 읽으면 다른 트랙이 늦거나 비어 있을 때도 상한까지 읽고, 그 start_time이 코덱 지연을
-        반영하는지가 FFmpeg 버전마다 다르다. 그래서 렌더가 카메라 오디오로 쓰는 첫 오디오 트랙(a:0)의 첫 디코딩 프레임
-        시각을 읽는다.
-        읽는 양은 그 오디오의 지연에 비례하고 상한이 없어, 아주 늦거나 패킷이 없는 오디오는 FFPROBE_TIMEOUT_SECONDS에
-        닿아 영상이 오류가 될 수 있다. 렌더 ffmpeg는 기본 탐색 범위로 연 입력의 컨테이너 시작을 빼고 그 값이 없으면
-        빼지 않으므로 같은 기준으로 차이를 구한다. 첫 프레임의 시각을 얻지 못하면 기존처럼 0이다.
-        """
-
-        payload = self._probe(
-            path,
-            query=(
-                "-select_streams",
-                "a:0",
-                "-read_intervals",
-                f"%+#{MATROSKA_FIRST_AUDIO_PACKETS}",
-                "-show_entries",
-                "frame=pts_time",
-            ),
-        )
-        first_frame = _first_frame_seconds(payload)
-        if first_frame is None:
+        # Opus pre-skip 등으로 처음 몇 패킷에서 샘플이 나오지 않을 수 있어 디코딩된 프레임 수를 제한한다.
+        # -copyts로 입력 시각을 유지하고 첫 프레임의 PTS만 마이크로초 단위로 받는다.
+        command = [
+            self.ffmpeg_path,
+            "-v",
+            "error",
+            "-nostdin",
+            "-copyts",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-frames:a",
+            "1",
+            "-enc_time_base:a",
+            "1:1000000",
+            "-stats_enc_pre",
+            "pipe:1",
+            "-stats_enc_pre_fmt",
+            "{pts}",
+            "-f",
+            "null",
+            "-",
+        ]
+        lines = self._run_probe(path, command).splitlines()
+        if not lines or lines[0] == "N/A":
             return 0.0
+        try:
+            first_frame = int(lines[0]) / 1_000_000
+        except ValueError as exc:
+            raise MediaError(f"Invalid audio frame timestamp: {path}") from exc
+        # 렌더는 기본 probe의 시작 시각을 빼고 그 값이 없으면 빼지 않는다.
         container_start = _optional_seconds(file_format.get("start_time"), "start_time")
         return _audio_offset(path, first_frame, 0.0 if container_start is None else container_start, video_stream)
 

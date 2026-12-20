@@ -15,7 +15,6 @@ import pytest
 
 from recordersync.media import (
     FFPROBE_TIMEOUT_SECONDS,
-    MATROSKA_FIRST_AUDIO_PACKETS,
     FFmpegTools,
     MediaError,
     VideoInfo,
@@ -275,37 +274,19 @@ def _default_probe_command(video: Path) -> list[str]:
     return ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(video)]
 
 
-def _first_audio_frame_command(video: Path) -> list[str]:
-    return [
-        "ffprobe",
-        "-v",
-        "error",
-        "-select_streams",
-        "a:0",
-        "-read_intervals",
-        f"%+#{MATROSKA_FIRST_AUDIO_PACKETS}",
-        "-show_entries",
-        "frame=pts_time",
-        "-of",
-        "json",
-        str(video),
-    ]
-
-
-def _first_audio_frames(*pts_times: str) -> CompletedProcess[str]:
-    payload = {"frames": [{"pts_time": pts_time} for pts_time in pts_times]}
-    return CompletedProcess(["ffprobe"], 0, stdout=json.dumps(payload), stderr="")
+def _first_audio_frames(*pts_us: str) -> CompletedProcess[str]:
+    return CompletedProcess(["ffmpeg"], 0, stdout="\n".join(pts_us), stderr="")
 
 
 @pytest.mark.parametrize(
     ("default_probe", "first_frame", "expected"),
     [
         # 첫 오디오 패킷이 기본 탐색 범위 밖이면 ffprobe가 오디오 시작을 컨테이너 시작으로 채운다.
-        (("0.000000", "0.000000", "0.000000"), "6.000000", 6.0),
+        (("0.000000", "0.000000", "0.000000"), "6000000", 6.0),
         # 고비트레이트 원본은 기본 탐색 범위에서 시작 시각을 모두 비울 수 있고, 렌더 ffmpeg도 그때 아무것도 빼지 않는다.
-        ((None, None, None), "1.500000", 1.5),
+        ((None, None, None), "1500000", 1.5),
         # 렌더 ffmpeg가 빼는 기본 탐색의 컨테이너 시작을 기준으로 해야 오디오와 함께 시작한 원본에 차이가 생기지 않는다.
-        (("0.030000", None, "0.030000"), "0.030000", 0.0),
+        (("0.030000", None, "0.030000"), "30000", 0.0),
     ],
 )
 def test_매트로스카_영상은_시작_차이가_0이면_첫_디코딩_프레임으로_오디오_시작_시각을_다시_읽는다(
@@ -325,14 +306,20 @@ def test_매트로스카_영상은_시작_차이가_0이면_첫_디코딩_프레
 
     assert info.audio_start_seconds == pytest.approx(expected)
     assert info.container_format == _MATROSKA
-    assert [call.args[0] for call in run.call_args_list] == [
-        _default_probe_command(video),
-        _first_audio_frame_command(video),
-    ]
+    default, decode = run.call_args_list
+    assert default.args[0] == _default_probe_command(video)
+    command = decode.args[0]
+    assert command[0] == "ffmpeg"
+    assert "-copyts" in command
+    assert command[command.index("-i") + 1] == str(video)
+    assert command[command.index("-map") + 1] == "0:a:0"
+    assert command[command.index("-frames:a") + 1] == "1"
+    assert command[command.index("-enc_time_base:a") + 1] == "1:1000000"
+    assert command[command.index("-stats_enc_pre_fmt") + 1] == "{pts}"
     assert all(call.kwargs["timeout"] == FFPROBE_TIMEOUT_SECONDS for call in run.call_args_list)
 
 
-@pytest.mark.parametrize("pts_times", [(), ("N/A", "0.042000")])
+@pytest.mark.parametrize("pts_times", [(), ("N/A", "42000")])
 def test_매트로스카_영상은_첫_디코딩_프레임의_시각이_없으면_시작_차이를_0으로_둔다(
     tmp_path: Path, pts_times: tuple[str, ...]
 ) -> None:
@@ -349,8 +336,19 @@ def test_매트로스카_영상은_첫_디코딩_프레임의_시각이_없으�
     assert run.call_count == 2
 
 
+def test_매트로스카_첫_오디오_프레임의_시각이_잘못되면_영상_오류로_남긴다(tmp_path: Path) -> None:
+    with (
+        patch(
+            "recordersync.media.subprocess.run",
+            side_effect=[_started_probe(_MATROSKA, "0", "0", "0"), _first_audio_frames("nan")],
+        ),
+        pytest.raises(MediaError, match="Invalid audio frame timestamp"),
+    ):
+        FFmpegTools().probe_video(tmp_path / "clip.webm")
+
+
 def test_매트로스카_오디오_시작_재확인이_시간을_넘기면_영상_오류로_남긴다(tmp_path: Path) -> None:
-    # 읽는 양이 오디오 지연에 비례해 상한이 없으므로, 아주 늦거나 패킷이 없는 오디오는 시간 초과로 끝날 수 있다.
+    # 첫 프레임까지 읽는 양에 상한이 없으므로, 아주 늦거나 패킷이 없는 오디오는 시간 초과로 끝날 수 있다.
     video = tmp_path / "clip.mkv"
     video.touch()
 
@@ -359,7 +357,7 @@ def test_매트로스카_오디오_시작_재확인이_시간을_넘기면_영�
             "recordersync.media.subprocess.run",
             side_effect=[
                 _started_probe(_MATROSKA, "0.000000", "0.000000", "0.000000"),
-                TimeoutExpired(["ffprobe"], FFPROBE_TIMEOUT_SECONDS),
+                TimeoutExpired(["ffmpeg"], FFPROBE_TIMEOUT_SECONDS),
             ],
         ),
         pytest.raises(MediaError, match="Timed out probing media"),
