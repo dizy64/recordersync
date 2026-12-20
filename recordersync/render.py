@@ -245,9 +245,14 @@ class RenderPlan:
         # 전체 일치 구간 길이는 영상 컨테이너 길이다. 카메라 오디오가 늦게 시작하면 구간이 시작 차이만큼 늦게
         # 놓여 영상 끝 뒤로 밀린 부분(최대 시작 차이)은 출력에서 잘리므로 그 녹음은 요구하지 않는다. 앞당겨 읽는
         # 위치와 앞 무음은 배치에 이미 반영되어 있다. 시작 차이가 0이면 구간 그대로의 녹음 범위를 요구한다.
+        # fallback은 파트를 시각이 아니라 길이로 이으므로 뒤에 배치가 이어지면 짧아진 앞 파트가 뒤 파트를 앞당긴다.
+        # 그래서 밀린 부분을 요구하지 않는 것은 마지막 배치뿐이다.
         audio_start = self.video.audio_start_seconds
-        for placement in self.external_placements:
-            unread_seconds = min(audio_start, max(0.0, placement.output_end_seconds - self.video.duration_seconds))
+        placements = self.external_placements
+        last_index = len(placements) - 1
+        for index, placement in enumerate(placements):
+            overflow_seconds = max(0.0, placement.output_end_seconds - self.video.duration_seconds)
+            unread_seconds = min(audio_start, overflow_seconds) if index == last_index else 0.0
             read_seconds = placement.duration_seconds - placement.lead_silence_seconds - unread_seconds
             recording_end = placement.seek_seconds + read_seconds * placement.segment.tempo_ratio
             if recording_end > placement.segment.session.duration_seconds + 1e-6:

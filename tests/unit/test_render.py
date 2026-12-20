@@ -1616,6 +1616,22 @@ def test_폴백_렌더_계획은_영상_끝_뒤로_밀린_마지막_구간의_�
         build_render_plan(match, video, _recording(7.49), Path("replace"), mode=RenderMode.FALLBACK)
 
 
+def test_폴백_렌더_계획은_뒤에_구간이_이어지는_배치의_밀린_녹음까지_요구한다() -> None:
+    # fallback은 파트를 시각이 아니라 길이로 이으므로 앞 파트가 녹음 끝에서 짧아지면 뒤 파트가 앞당겨진다.
+    # 카메라 오디오 첫 샘플부터의 9.8초 구간은 출력 0초부터 10.3초까지 놓이며, 뒤 구간이 있으므로
+    # 밀린 0.3초도 읽어야 한다.
+    video = _ten_second_video(0.5)
+    match = _match_with(
+        video,
+        AudioMatchSegment("session-001", 0.0, 3.5, 9.8, confidence=0.9),
+        AudioMatchSegment("session-001", 9.85, 5.0, 0.15, confidence=0.9),
+    )
+
+    build_render_plan(match, video, _recording(13.3), Path("replace"), mode=RenderMode.FALLBACK)
+    with pytest.raises(ValueError, match="render segment exceeds recording session duration"):
+        build_render_plan(match, video, _recording(13.0), Path("replace"), mode=RenderMode.FALLBACK)
+
+
 def _copyable_video(**overrides: object) -> VideoInfo:
     video = VideoInfo(
         path=Path("clip.mov"),
