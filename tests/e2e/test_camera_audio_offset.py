@@ -27,6 +27,9 @@ _FLASH_SECONDS = 2.0
 _PARTIAL_FLASH_SECONDS = 7.5
 _LEAD_FLASH_SECONDS = 5.25
 _AFTER_VIDEO_AUDIO_SECONDS = 8.0
+# late.mov는 녹음 3.5초부터의 카메라 오디오가 컨테이너 0.5초부터 놓인 6초 원본이다. 렌더가 실제로 읽는 녹음 끝은
+# 3.5+(6-0.5)=9초이고, 시작 차이를 반영하지 않은 검증은 3.5+6=9.5초까지 요구한다. 그 사이에서 끝나는 녹음이다.
+_SHORT_RECORDING_SECONDS = 9.25
 # FFmpeg AAC 인코더는 첫 디코딩 샘플을 priming 1024샘플만큼 앞당긴다. 그만큼 늦게 자르고 늦게 두어
 # 첫 디코딩 샘플을 격자 위에 둔다.
 _AAC_PRIMING_SECONDS = 1024 / 48000
@@ -49,6 +52,14 @@ class _OffsetProject:
     partial_late: Path
     after_dir: Path
     after_video: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _ShortRecordingProject:
+    audio_dir: Path
+    recording: Path
+    video_dir: Path
+    late: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +256,61 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
 
 
 @pytest.fixture(scope="module")
+def short_recording_project(
+    offset_project: _OffsetProject,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> _ShortRecordingProject:
+    """late.mov와 영상 끝보다 시작 차이 안에서 먼저 끝나는 같은 녹음을 따로 둔다."""
+    root = tmp_path_factory.mktemp("recordersync-short-recording-e2e")
+    audio_dir = root / "audio"
+    video_dir = root / "video"
+    for directory in (audio_dir, video_dir):
+        directory.mkdir()
+    recording = audio_dir / "REC.wav"
+    _ffmpeg(
+        "-i",
+        str(offset_project.audio_dir / "REC.wav"),
+        "-t",
+        str(_SHORT_RECORDING_SECONDS),
+        "-c:a",
+        "pcm_s16le",
+        str(recording),
+    )
+    late = video_dir / "late.mov"
+    shutil.copyfile(offset_project.late, late)
+    return _ShortRecordingProject(audio_dir, recording, video_dir, late)
+
+
+def _process(video_dir: Path, audio_dir: Path, output_dir: Path, mode: str, video_mode: str) -> _ProcessRun:
+    # mix 기본 외부 볼륨은 클릭을 카메라 잡음보다 낮추므로 두 원본을 같은 볼륨으로 합산한다.
+    volume = ["--external-audio-volume", "1"] if mode == "mix" else []
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "recordersync",
+            "process",
+            str(video_dir),
+            "--audio-dir",
+            str(audio_dir),
+            "--output-dir",
+            str(output_dir),
+            "--mode",
+            mode,
+            "--video-mode",
+            video_mode,
+            *volume,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+    return _ProcessRun(json.loads(result.stdout))
+
+
+@pytest.fixture(scope="module")
 def processed(
     offset_project: _OffsetProject,
     tmp_path_factory: pytest.TempPathFactory,
@@ -254,32 +320,13 @@ def processed(
     def run(video_dir: Path, mode: str, video_mode: str) -> _ProcessRun:
         key = (video_dir, mode, video_mode)
         if key not in runs:
-            # mix 기본 외부 볼륨은 클릭을 카메라 잡음보다 낮추므로 두 원본을 같은 볼륨으로 합산한다.
-            volume = ["--external-audio-volume", "1"] if mode == "mix" else []
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "recordersync",
-                    "process",
-                    str(video_dir),
-                    "--audio-dir",
-                    str(offset_project.audio_dir),
-                    "--output-dir",
-                    str(tmp_path_factory.mktemp(f"{video_dir.name}-{mode}-{video_mode}")),
-                    "--mode",
-                    mode,
-                    "--video-mode",
-                    video_mode,
-                    *volume,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=300,
+            runs[key] = _process(
+                video_dir,
+                offset_project.audio_dir,
+                tmp_path_factory.mktemp(f"{video_dir.name}-{mode}-{video_mode}"),
+                mode,
+                video_mode,
             )
-            assert result.returncode == 0, result.stderr
-            runs[key] = _ProcessRun(json.loads(result.stdout))
         return runs[key]
 
     return run
@@ -359,6 +406,38 @@ def _external_click_seconds(project: _OffsetProject, path: Path) -> float:
 def _duration(path: Path, codec_type: str) -> float:
     streams = probe_media(path)["streams"]
     return float(next(stream for stream in streams if stream["codec_type"] == codec_type)["duration"])
+
+
+def _audio_rms(path: Path, start: float, end: float) -> float:
+    """첫 오디오 스트림의 [start, end) 구간 RMS를 구한다."""
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-af",
+            f"atrim=start={start}:end={end}",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    samples = np.frombuffer(result.stdout, dtype="<f4")
+    assert samples.size > 0
+    return float(np.sqrt(np.mean(np.square(samples))))
 
 
 _MODES = [
@@ -467,6 +546,35 @@ def test_폴백은_늦게_시작한_카메라_오디오의_부분_일치와_카�
         _tone_onset_seconds(source, 3000),
         abs=_SYNC_TOLERANCE_SECONDS,
     )
+
+
+@pytest.mark.parametrize("mode", ["replace", "mix", "fallback"])
+def test_녹음이_영상_끝보다_시작_차이_안에서_먼저_끝나도_렌더하고_화면과_같은_시각에_둔다(
+    offset_project: _OffsetProject,
+    short_recording_project: _ShortRecordingProject,
+    tmp_path: Path,
+    mode: str,
+) -> None:
+    project = short_recording_project
+    match = _process(project.video_dir, project.audio_dir, tmp_path / "output", mode, "auto").match(project.late)
+
+    # 시작 차이를 반영하지 않은 녹음 끝은 녹음보다 길고, 실제로 읽는 녹음 끝은 녹음 안에 있어야 이 경계를 검증한다.
+    container = float(probe_media(project.late)["format"]["duration"])
+    recording = float(probe_media(project.recording)["format"]["duration"])
+    start = match["external_start_seconds"]
+    tempo = match["tempo_ratio"]
+    assert start + container * tempo > recording + 0.1
+    assert start + (container - _AUDIO_DELAY_SECONDS) * tempo < recording - 0.1
+    assert match["status"] == "matched"
+    output = Path(match["output"])
+    assert _flash_seconds(output) == pytest.approx(_FLASH_SECONDS, abs=0.001)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
+    # 녹음이 출력 끝까지 닿으면 마지막 구간도 무음으로 채우지 않고 녹음 잡음이 남는다.
+    end = _duration(output, "audio")
+    assert _audio_rms(output, end - 0.3, end - 0.05) > 0.5 * _audio_rms(output, 3.0, 3.25)
 
 
 def test_마지막_영상_프레임_뒤에_시작한_카메라_오디오는_렌더하지_않고_사유를_남긴다(
