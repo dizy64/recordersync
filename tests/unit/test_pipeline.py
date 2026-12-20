@@ -147,6 +147,38 @@ def test_파이프라인_분석은_세션을_찾고_영상과_매칭한다(tmp_p
     ]
 
 
+def test_오디오_폴더를_생략한_분석은_같은_폴더의_AppleDouble_파일을_probe하지_않는다(tmp_path: Path) -> None:
+    # CLI는 --audio-dir을 생략하면 VIDEO_DIR를 오디오 폴더로도 넘긴다.
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    audio_path = media_dir / "REC_001.WAV"
+    video_path = media_dir / "clip.mov"
+    for path in (audio_path, video_path, media_dir / "._REC_001.WAV", media_dir / "._clip.mov"):
+        path.touch()
+    video_features, session_features = _features()
+    tools = MagicMock(spec=FFmpegTools)
+    tools.probe_audio.return_value = AudioChunk(audio_path, 35, 48_000, 2, "pcm_f32le", None)
+    tools.build_session_timeline.return_value = FeatureTimeline("session-001", session_features, 0.05)
+    tools.probe_video.return_value = VideoInfo(video_path, 5, 3840, 2160, True, "bt709")
+    tools.extract_features.return_value = video_features
+    selection_callback = MagicMock()
+
+    bundle = RecorderSyncPipeline(tools=tools).analyze(
+        media_dir,
+        media_dir,
+        match_options=MatchOptions(min_confidence=0.7),
+        selection_callback=selection_callback,
+    )
+
+    assert selection_callback.call_args_list == [
+        call("audio", (audio_path,)),
+        call("video", (video_path,)),
+    ]
+    tools.probe_audio.assert_called_once_with(audio_path)
+    tools.probe_video.assert_called_once_with(video_path)
+    assert [(match.video_path, match.status) for match in bundle.matches] == [(video_path, MatchStatus.MATCHED)]
+
+
 def test_파이프라인은_카메라_오디오가_없는_영상을_오류로_표시한다(tmp_path: Path) -> None:
     audio_dir = tmp_path / "audio"
     video_dir = tmp_path / "video"

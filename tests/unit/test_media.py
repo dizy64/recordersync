@@ -42,6 +42,30 @@ def test_미디어_파일_탐색은_확장자와_출력_파일을_필터링한�
     assert discover_video_files(video_dir, excluded_dirs={output_dir}) == [video_dir / "clip.mov"]
 
 
+def test_미디어_탐색은_AppleDouble_파일을_원본으로_고르지_않는다(tmp_path: Path) -> None:
+    # macOS가 exFAT 같은 볼륨에 만드는 `._<원래 이름>` 메타데이터 파일은 원본과 확장자가 같다.
+    audio_dir = tmp_path / "audio"
+    video_dir = tmp_path / "video"
+    audio_dir.mkdir()
+    video_dir.mkdir()
+    (audio_dir / "REC_001.WAV").touch()
+    (audio_dir / "._REC_001.WAV").touch()
+    (video_dir / "clip.mov").touch()
+    (video_dir / "._clip.mov").touch()
+
+    assert discover_audio_files(audio_dir) == [audio_dir / "REC_001.WAV"]
+    assert discover_video_files(video_dir) == [video_dir / "clip.mov"]
+
+
+def test_미디어_탐색은_AppleDouble이_아닌_숨김_파일은_원본으로_찾는다(tmp_path: Path) -> None:
+    # 사용자가 일부러 숨긴 원본일 수 있으므로 `._` 접두사만 제외한다.
+    (tmp_path / ".REC_001.WAV").touch()
+    (tmp_path / ".clip.mov").touch()
+
+    assert discover_audio_files(tmp_path) == [tmp_path / ".REC_001.WAV"]
+    assert discover_video_files(tmp_path) == [tmp_path / ".clip.mov"]
+
+
 def test_오디오_분석은_내장된_생성_시각을_우선한다(tmp_path: Path) -> None:
     audio = tmp_path / "REC_001.WAV"
     audio.touch()
@@ -388,6 +412,18 @@ def test_원본_판정은_경로_stat의_장치_번호가_달라도_연_파일�
         return result
 
     monkeypatch.setattr(Path, "stat", stat_with_other_device)
+
+    assert is_source_media_file(report_path, (video_dir,))
+
+
+def test_원본_판정은_탐색에서_빠지는_AppleDouble_파일도_원본_폴더의_미디어로_본다(tmp_path: Path) -> None:
+    # 탐색은 `._` 파일을 고르지 않지만, 리포트 경로 판정은 그 파일을 가리키는 링크도 원본으로 거부한다.
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    appledouble = video_dir / "._clip.mov"
+    appledouble.write_bytes(b"appledouble")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(appledouble)
 
     assert is_source_media_file(report_path, (video_dir,))
 

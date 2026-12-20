@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -933,6 +934,97 @@ def test_메인은_영상이나_오디오_확장자의_리포트_경로를_분�
     assert audio.read_bytes() == b"source audio"
 
 
+@pytest.mark.parametrize(
+    ("command", "target", "exists"),
+    [
+        (("analyze",), "video/clip.LRV", True),
+        (("analyze",), "video/clip.THM", True),
+        (("process", "--dry-run"), "video/clip.XML", True),
+        (("process",), "report.txt", True),
+        (("analyze",), "report", False),
+        (("analyze",), "report.json.bak", False),
+    ],
+)
+def test_메인은_json_확장자가_아닌_일반_파일_리포트_경로를_분석_전에_거부한다(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: tuple[str, ...],
+    target: str,
+    exists: bool,
+) -> None:
+    video_dir, audio_dir, video, audio = _source_media(tmp_path)
+    report_path = tmp_path / target
+    if exists:
+        report_path.write_bytes(b"camera sidecar")
+    pipeline = MagicMock()
+
+    with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+        exit_code = main(
+            [command[0], str(video_dir), "--audio-dir", str(audio_dir), *command[1:], "--report", str(report_path)]
+        )
+
+    assert exit_code == 1
+    assert "--report must use the .json extension" in capsys.readouterr().err
+    pipeline.analyze.assert_not_called()
+    pipeline.process.assert_not_called()
+    if exists:
+        assert report_path.read_bytes() == b"camera sidecar"
+    else:
+        assert not report_path.exists()
+    assert video.read_bytes() == b"source video"
+    assert audio.read_bytes() == b"source audio"
+
+
+def test_메인은_대문자_JSON_확장자의_리포트_경로를_허용한다(tmp_path: Path) -> None:
+    video_dir, audio_dir, video, _ = _source_media(tmp_path)
+    report_path = tmp_path / "REPORT.JSON"
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), (AudioMatch(video, 5, MatchStatus.MATCHED),))
+
+    with (
+        patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline),
+        patch("recordersync.cli.write_analysis_report") as write_report,
+    ):
+        exit_code = main(["analyze", str(video_dir), "--audio-dir", str(audio_dir), "--report", str(report_path)])
+
+    assert exit_code == 0
+    assert write_report.call_args.args[2] == report_path
+
+
+def test_메인_처리는_json_확장자가_아닌_FIFO_리포트_경로에_결과를_직접_쓴다(tmp_path: Path) -> None:
+    video_dir, audio_dir, _, _ = _source_media(tmp_path)
+    fifo = tmp_path / "report.fifo"
+    os.mkfifo(fifo, 0o600)
+    chunks: list[bytes] = []
+
+    def receive() -> None:
+        with fifo.open("rb") as reader_file:
+            chunks.append(reader_file.read())
+
+    reader = threading.Thread(target=receive, daemon=True)
+    reader.start()
+    pipeline = MagicMock()
+    pipeline.analyze.return_value = AnalysisBundle((), (), ())
+    try:
+        with patch("recordersync.cli.RecorderSyncPipeline", return_value=pipeline):
+            exit_code = main(
+                ["process", str(video_dir), "--audio-dir", str(audio_dir), "--dry-run", "--report", str(fifo)]
+            )
+    finally:
+        # 거부되어 쓰는 쪽이 열리지 않았으면 기다리는 읽는 쪽을 EOF로 풀어 테스트가 멈추지 않게 한다.
+        # 확인 직후 읽는 쪽이 끝나면 FIFO를 연 쪽이 없어 ENXIO가 나므로 무시한다.
+        if reader.is_alive():
+            with contextlib.suppress(OSError):
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(timeout=5)
+
+    assert exit_code == 0
+    assert json.loads(b"".join(chunks).decode("utf-8"))["summary"]["total"] == 0
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+
+
+# .json이 아닌 링크 이름도 확장자 사유보다 원본 보호 사유를 먼저 받아야 한다.
+@pytest.mark.parametrize("report_name", ["report.json", "source-link"])
 @pytest.mark.parametrize("link", ["hard", "symbolic"])
 @pytest.mark.parametrize(
     ("command", "source_name"),
@@ -948,12 +1040,13 @@ def test_메인은_원본_미디어와_같은_파일인_리포트_경로를_분�
     link: str,
     command: tuple[str, ...],
     source_name: str,
+    report_name: str,
 ) -> None:
     video_dir, audio_dir, video, audio = _source_media(tmp_path)
     (video_dir / "not-analyzed.mkv").write_bytes(b"other source")
     source = tmp_path / source_name
     original = source.read_bytes()
-    report_path = tmp_path / "reports" / "report.json"
+    report_path = tmp_path / "reports" / report_name
     report_path.parent.mkdir()
     if link == "hard":
         report_path.hardlink_to(source)
@@ -1039,11 +1132,13 @@ def test_메인_처리는_재사용_분석_리포트의_확장자_없는_원본_
         videos=(_copyable_video(video),),
         matches=(AudioMatch(video, 5, MatchStatus.MATCHED, session_id=session.id),),
     )
-    report_path = recording
+    # 일반 파일 리포트는 .json 이름만 허용하므로, 원본과 같은 파일인 .json 하드 링크로 식별자 비교를 검증한다.
+    (store / "rec001.json").hardlink_to(recording)
+    report_path = store / "rec001.json"
     if through_linked_folder:
         linked_store = tmp_path / "store-link"
         linked_store.symlink_to(store, target_is_directory=True)
-        report_path = linked_store / "rec001"
+        report_path = linked_store / "rec001.json"
     pipeline = MagicMock()
 
     with (
