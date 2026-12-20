@@ -282,6 +282,8 @@ recordersync process ~/Capture/day1 --output-prefix final_ --output-suffix _sync
 
 지원 영상: AVI, M2TS, M4V, MKV, MOV, MP4, MTS, WebM
 
+macOS가 exFAT 메모리 카드 등에 만드는 AppleDouble 파일(`._clip.mov`처럼 `._`로 시작하는 이름)은 확장자가 같아도 탐색하지 않습니다.
+
 ## TubeArchive 연동 지점
 
 v1은 독립 CLI만 제공하지만 Python API는 렌더와 분리되어 있습니다.

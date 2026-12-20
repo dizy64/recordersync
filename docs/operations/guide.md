@@ -118,6 +118,8 @@ uv tool uninstall recordersync
 
 영상과 레코더 파일이 같은 디렉터리에 있으면 `--audio-dir`를 생략한다. 별도 디렉터리인 경우에만 `--audio-dir /path/to/recorder-files`를 추가한다.
 
+영상과 레코더 오디오는 각 폴더 바로 아래의 지원 확장자 파일만 찾는다. macOS가 exFAT 메모리 카드나 외장 디스크처럼 확장 속성을 저장하지 못하는 볼륨에 만드는 AppleDouble 파일(`._clip.mov`, `._REC_001.WAV`처럼 `._`로 시작하는 이름)은 미디어가 아니므로 탐색하지 않고 선택 목록에도 표시하지 않는다. 그 밖의 `.`으로 시작하는 숨김 파일은 확장자가 맞으면 원본으로 탐색한다.
+
 ```bash
 recordersync
 recordersync --help
@@ -357,7 +359,7 @@ esac
 
 | 증상 | 확인 |
 |---|---|
-| `No supported audio files` | 확장자와 선택된 오디오 디렉터리 바로 아래 파일인지 확인. 생략 시 VIDEO_DIR 사용 |
+| `No supported audio files` | 확장자와 선택된 오디오 디렉터리 바로 아래 파일인지 확인. `._`로 시작하는 AppleDouble 파일은 세지 않음. 생략 시 VIDEO_DIR 사용 |
 | `Camera audio is required` | 카메라 원본에 첫 오디오 스트림이 있는지 ffprobe 확인 |
 | 결과가 모두 ambiguous | 반복 음원, 너무 넓은 세션, peak margin 확인 |
 | auto mix가 error | `mix_recommendation.failures`에서 camera/external decode, EBU R128 또는 스펙트럼 분석 실패를 확인. 실패한 영상은 렌더하지 않음 |
