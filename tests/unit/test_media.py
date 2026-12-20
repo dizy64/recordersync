@@ -417,7 +417,7 @@ def test_원본_판정은_경로_stat의_장치_번호가_달라도_연_파일�
 
 
 def test_원본_판정은_탐색에서_빠지는_AppleDouble_파일도_원본_폴더의_미디어로_본다(tmp_path: Path) -> None:
-    # 탐색은 `._` 파일을 고르지 않지만, 리포트 경로 판정은 그 파일을 가리키는 링크를 이전처럼 보수적으로 거부한다.
+    # 탐색은 `._` 파일을 고르지 않지만, 리포트 경로 판정은 그 파일을 가리키는 링크도 원본으로 거부한다.
     video_dir = tmp_path / "video"
     video_dir.mkdir()
     appledouble = video_dir / "._clip.mov"
