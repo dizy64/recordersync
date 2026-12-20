@@ -33,6 +33,19 @@ _AAC_PRIMING_SECONDS = 1024 / 48000
 # 한 프레임(24fps 약 42ms)이 어긋나면 실패하도록 반 프레임보다 작게 둔다.
 _SYNC_TOLERANCE_SECONDS = 0.02
 _NOISE = "anoisesrc=color=pink:seed={seed}:duration={duration}:sample_rate=48000:amplitude=0.5"
+_RECORDER_NOISE = _NOISE.format(seed=40, duration=24)
+_CAMERA_AUDIO = "[0:a][1:a]amix=inputs=2:normalize=0"
+# Matroska demuxer의 기본 탐색 범위(analyzeduration 5초)를 넘도록 카메라 오디오를 6초 늦게 시작한다.
+# MKV는 MOV처럼 PCM으로 담아 첫 샘플을 격자 위에 둔다. WebM Opus는 두 FFmpeg 버전 모두 pre-skip을 건너뛰어
+# 첫 디코딩 샘플이 지연 위치에 놓인다. MKV AAC는 FFmpeg 8이 priming을 디코딩하고 9는 건너뛰어 첫 디코딩 샘플이
+# 버전마다 priming만큼 달라 어느 한 버전에서는 격자를 벗어나므로, 격자와 무관한 mix의 카메라음 위치로만 확인한다.
+_MATROSKA_AUDIO_DELAY_SECONDS = 6.0
+# 카메라 오디오가 녹음 0.5초부터이므로 녹음 5초의 클릭은 컨테이너 10.5초다.
+_MATROSKA_FLASH_SECONDS = 10.5
+# 부분 일치 원본은 무관한 5초 뒤에 녹음 3초부터 이어지므로 녹음 5초의 클릭은 컨테이너 13초다.
+_MATROSKA_PARTIAL_FLASH_SECONDS = 13.0
+_H264 = ("-c:v", "libx264", "-preset", "ultrafast", "-bf", "2")
+_VP9 = ("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +62,17 @@ class _OffsetProject:
     partial_late: Path
     after_dir: Path
     after_video: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _MatroskaProject:
+    full_dir: Path
+    partial_dir: Path
+    late_mkv: Path
+    late_webm: Path
+    late_mkv_aac: Path
+    partial_mkv: Path
+    partial_webm: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +109,7 @@ def _encode_camera(
     video: tuple[str, str],
     *,
     audio_codec: str = "pcm_s16le",
+    video_codec: tuple[str, ...] = _H264,
 ) -> None:
     video_source, video_chain = video
     video_input = len(audio_inputs)
@@ -100,12 +125,7 @@ def _encode_camera(
         "[v]",
         "-map",
         "[a]",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-bf",
-        "2",
+        *video_codec,
         # FFmpeg 6.1은 MOV에 기본 CFR을 적용해 늦게 시작한 영상의 앞을 복제 프레임으로 채운다.
         "-fps_mode:v",
         "passthrough",
@@ -113,6 +133,27 @@ def _encode_camera(
         audio_codec,
         str(output),
     )
+
+
+def _partial_camera_audio(delay_seconds: float) -> tuple[list[str], str]:
+    """무관한 5초, 녹음 3초부터 6초, 무관한 5초, 녹음 15초부터 6초를 이은 카메라 오디오를 만든다.
+
+    두 일치 구간의 오프셋이 달라 전체 일치가 아닌 부분 일치가 된다. 녹음 5초의 클릭은 오디오 7초에 놓인다.
+    """
+    inputs = [
+        _NOISE.format(seed=101, duration=5),
+        _tone(3000, 2.0, duration=5),
+        _RECORDER_NOISE,
+        _NOISE.format(seed=102, duration=5),
+    ]
+    graph = (
+        f"{_CAMERA_AUDIO}[head];[2:a]asplit[recorder_first][recorder_second];"
+        "[recorder_first]atrim=start=3:end=9,asetpts=PTS-STARTPTS[first];"
+        "[recorder_second]atrim=start=15:end=21,asetpts=PTS-STARTPTS[second];"
+        "[head][first][3:a][second]concat=n=4:v=0:a=1,"
+        f"asetpts=PTS-STARTPTS+{delay_seconds}/TB"
+    )
+    return inputs, graph
 
 
 def _start_time(path: Path, codec_type: str) -> float:
@@ -137,7 +178,7 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
     for directory in (audio_dir, full_dir, partial_dir, after_dir):
         directory.mkdir()
 
-    recorder_noise = _NOISE.format(seed=40, duration=24)
+    recorder_noise = _RECORDER_NOISE
     _ffmpeg(
         "-f",
         "lavfi",
@@ -155,7 +196,7 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         "pcm_s16le",
         str(audio_dir / "REC.wav"),
     )
-    camera_audio = "[0:a][1:a]amix=inputs=2:normalize=0"
+    camera_audio = _CAMERA_AUDIO
     camera_marker = _tone(3000, 5.0, duration=24)
 
     # 오디오 트랙만 늦게 시작한다. 녹음 3.5초부터의 카메라음이 컨테이너 0.5초에 놓인다.
@@ -194,22 +235,11 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         f"{camera_audio},atrim=start=0.25:end=5.75,asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS}/TB",
         _flash_video(6.0, _LEAD_FLASH_SECONDS),
     )
-    # 무관한 5초, 녹음 3초부터 6초, 무관한 5초, 녹음 15초부터 6초를 잇는다. 두 일치 구간의 오프셋이 달라
-    # 전체 일치가 아닌 부분 일치가 된다. 녹음 5초의 클릭은 컨테이너 7.5초다.
+    # 녹음 5초의 클릭은 컨테이너 7.5초다.
     partial_late = partial_dir / "partial-late.mov"
     _encode_camera(
         partial_late,
-        [
-            _NOISE.format(seed=101, duration=5),
-            _tone(3000, 2.0, duration=5),
-            recorder_noise,
-            _NOISE.format(seed=102, duration=5),
-        ],
-        f"{camera_audio}[head];[2:a]asplit[recorder_first][recorder_second];"
-        "[recorder_first]atrim=start=3:end=9,asetpts=PTS-STARTPTS[first];"
-        "[recorder_second]atrim=start=15:end=21,asetpts=PTS-STARTPTS[second];"
-        "[head][first][3:a][second]concat=n=4:v=0:a=1,"
-        f"asetpts=PTS-STARTPTS+{_AUDIO_DELAY_SECONDS}/TB",
+        *_partial_camera_audio(_AUDIO_DELAY_SECONDS),
         _flash_video(22.5, _PARTIAL_FLASH_SECONDS),
     )
 
@@ -241,6 +271,68 @@ def offset_project(tmp_path_factory: pytest.TempPathFactory) -> _OffsetProject:
         partial_late,
         after_dir,
         after_video,
+    )
+
+
+@pytest.fixture(scope="module")
+def matroska_project(
+    offset_project: _OffsetProject,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> _MatroskaProject:
+    """카메라 오디오가 ffprobe 기본 탐색 범위 밖에서 시작하는 MKV(PCM·AAC)·WebM(Opus) 공개 합성 원본을 만든다.
+
+    FFmpeg 확인과 녹음 파일은 offset_project를 따른다. 두 컨테이너의 출력 이름이 겹치지 않도록 stem을 다르게 둔다.
+    """
+    del offset_project
+    root = tmp_path_factory.mktemp("recordersync-matroska-audio-start-e2e")
+    full_dir = root / "full"
+    partial_dir = root / "partial"
+    for directory in (full_dir, partial_dir):
+        directory.mkdir()
+
+    # 이름: (확장자, 오디오 코덱, 영상 코덱)
+    formats = {
+        "mkv": ("mkv", "pcm_s16le", _H264),
+        "webm": ("webm", "libopus", _VP9),
+        "mkv-aac": ("mkv", "aac", _H264),
+    }
+    late: dict[str, Path] = {}
+    partial: dict[str, Path] = {}
+    for name, (extension, audio_codec, video_codec) in formats.items():
+        late[name] = full_dir / f"late-{name}.{extension}"
+        _encode_camera(
+            late[name],
+            [_RECORDER_NOISE, _tone(3000, 5.0, duration=24)],
+            f"{_CAMERA_AUDIO},atrim=start=0.5:end=6.5,asetpts=PTS-STARTPTS+{_MATROSKA_AUDIO_DELAY_SECONDS}/TB",
+            _flash_video(12.0, _MATROSKA_FLASH_SECONDS),
+            audio_codec=audio_codec,
+            video_codec=video_codec,
+        )
+        if name == "mkv-aac":
+            continue
+        partial[name] = partial_dir / f"partial-late-{name}.{extension}"
+        _encode_camera(
+            partial[name],
+            *_partial_camera_audio(_MATROSKA_AUDIO_DELAY_SECONDS),
+            _flash_video(28.5, _MATROSKA_PARTIAL_FLASH_SECONDS),
+            audio_codec=audio_codec,
+            video_codec=video_codec,
+        )
+
+    # 첫 오디오 패킷이 기본 탐색 범위 밖이라 ffprobe 기본 실행은 오디오 시작을 컨테이너 시작으로 채워 보고한다.
+    # 이 전제가 깨지면 아래 테스트가 이슈 상황을 재현하지 못하므로 먼저 확인한다.
+    for source in (*late.values(), *partial.values()):
+        assert probe_media(source)["format"]["format_name"] == "matroska,webm"
+        assert _start_time(source, "audio") == pytest.approx(0.0, abs=0.001)
+        assert _start_time(source, "video") == pytest.approx(0.0, abs=0.001)
+    return _MatroskaProject(
+        full_dir,
+        partial_dir,
+        late["mkv"],
+        late["webm"],
+        late["mkv-aac"],
+        partial["mkv"],
+        partial["webm"],
     )
 
 
@@ -506,3 +598,82 @@ def test_마지막_영상_프레임_뒤에_시작한_카메라_오디오는_렌�
     assert match["reason"].startswith("카메라 오디오가 마지막 영상 프레임 뒤에서 시작합니다")
     assert match["output"] is None
     assert not list(output_dir.glob("*.mp4"))
+
+
+_MATROSKA_SOURCES = pytest.mark.parametrize("container", ["mkv", "webm"])
+
+
+def _matroska_marker_seconds(pcm_source: Path) -> float:
+    """원본 카메라음 표식의 컨테이너 시각.
+
+    기본 ffprobe는 원본의 오디오 시작을 0으로 보고하므로, 코덱 지연 없이 첫 샘플이 지연 위치에 놓인 PCM 원본에서
+    만든 지연과 표식까지의 시간으로 구한다. 같은 구성의 다른 코덱 원본도 표식은 같은 컨테이너 시각에 있다.
+    """
+    return _MATROSKA_AUDIO_DELAY_SECONDS + _tone_onset_from_first_sample(pcm_source, 3000)
+
+
+@_MATROSKA_SOURCES
+@pytest.mark.parametrize("mode", ["replace", "mix"])
+def test_매트로스카_오디오가_기본_탐색_범위_밖에서_시작해도_외부_녹음을_화면과_같은_시각에_둔다(
+    offset_project: _OffsetProject,
+    matroska_project: _MatroskaProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    mode: str,
+    container: str,
+) -> None:
+    source = getattr(matroska_project, f"late_{container}")
+    match = processed(matroska_project.full_dir, mode, "auto").match(source)
+    output = Path(match["output"])
+
+    assert match["status"] == "matched"
+    assert _flash_seconds(output) == pytest.approx(_MATROSKA_FLASH_SECONDS, abs=0.001)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _MATROSKA_FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
+    if mode == "mix":
+        assert _tone_onset_seconds(output, 3000) == pytest.approx(
+            _matroska_marker_seconds(matroska_project.late_mkv),
+            abs=_SYNC_TOLERANCE_SECONDS,
+        )
+
+
+def test_매트로스카_AAC_믹스는_기본_탐색_범위_밖에서_시작한_카메라_오디오를_원래_시각에_합산한다(
+    matroska_project: _MatroskaProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+) -> None:
+    match = processed(matroska_project.full_dir, "mix", "auto").match(matroska_project.late_mkv_aac)
+    output = Path(match["output"])
+
+    assert match["status"] == "matched"
+    assert _flash_seconds(output) == pytest.approx(_MATROSKA_FLASH_SECONDS, abs=0.001)
+    # 카메라음 배치는 매칭 격자와 무관하게 읽은 오디오 시작 시각만 따른다. 첫 디코딩 샘플이 FFmpeg 버전마다
+    # priming만큼 달라도 그 버전의 시작 시각과 디코딩이 같은 기준이면 표식은 원래 시각에 남는다.
+    assert _tone_onset_seconds(output, 3000) == pytest.approx(
+        _matroska_marker_seconds(matroska_project.late_mkv),
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
+
+
+@_MATROSKA_SOURCES
+def test_매트로스카_폴백은_기본_탐색_범위_밖에서_시작한_카메라_오디오의_부분_일치와_카메라음을_원래_시각에_둔다(
+    offset_project: _OffsetProject,
+    matroska_project: _MatroskaProject,
+    processed: Callable[[Path, str, str], _ProcessRun],
+    container: str,
+) -> None:
+    source = getattr(matroska_project, f"partial_{container}")
+    match = processed(matroska_project.partial_dir, "fallback", "auto").match(source)
+    output = Path(match["output"])
+
+    assert match["status"] == "partial"
+    assert match["segments"][0]["video_start_seconds"] > 0
+    assert _flash_seconds(output) == pytest.approx(_MATROSKA_PARTIAL_FLASH_SECONDS, abs=0.001)
+    assert _external_click_seconds(offset_project, output) == pytest.approx(
+        _MATROSKA_PARTIAL_FLASH_SECONDS,
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
+    assert _tone_onset_seconds(output, 3000) == pytest.approx(
+        _matroska_marker_seconds(matroska_project.partial_mkv),
+        abs=_SYNC_TOLERANCE_SECONDS,
+    )
