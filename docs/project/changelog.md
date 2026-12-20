@@ -36,7 +36,7 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 - 이전 버전으로 저장한 분석 리포트는 재사용을 거부하므로 `analyze --report`를 다시 실행한다.
 - 리포트의 `external_start_seconds`와 `segments` 시각은 이전과 같이 카메라 오디오 첫 샘플 기준이다.
 - 영상 폴더에 AppleDouble 파일만 있으면 이전에는 그 항목이 `error`로 남아 종료 코드 2였지만, 이제 `No supported video files found`로 종료 코드 1이 된다.
-- 다른 폴더의 출력 경로가 원본 폴더 AppleDouble 파일의 하드 링크이면 이전에는 원본 교체로 거부했지만 이제 렌더한다. 출력은 원자 교체라 AppleDouble 파일의 내용은 바뀌지 않는다.
+- 다른 폴더의 출력 경로가 원본 폴더 AppleDouble 파일의 하드 링크나 심볼릭 링크이면 이전에는 원본 교체로 거부했지만 이제 렌더한다. 출력은 원자 교체라 AppleDouble 파일의 내용은 바뀌지 않는다.
 - 이름이 `._`로 시작하는 실제 미디어도 더 이상 탐색하지 않으므로 처리하려면 이름을 바꾼다. 이 수정 전 미출시 main 빌드로 만든 분석 리포트는 영상 폴더의 AppleDouble 파일을 `error` 항목으로 기록하고 있을 수 있고, `process --analysis-report`는 폴더를 다시 탐색하지 않으므로 그 항목과 종료 코드 2가 남는다. `analyze --report`를 다시 실행하면 빠진다. 0.5.0 이하로 만든 리포트는 `analysis_inputs` 버전 검사에서 이미 거부된다.
 
 ## 0.5.0 - 2026-12-19
