@@ -377,7 +377,7 @@ esac
 | `--report must use the .json extension` | 일반 파일 리포트 경로가 `.json`으로 끝나지 않음(대소문자 무시). `.json` 이름으로 다시 지정. FIFO·소켓·터미널·`/dev/null`은 해당하지 않음 |
 | `Report path must not replace source media` | 리포트 경로가 원본 영상·레코더 오디오와 같은 파일인 링크. 원본과 연결되지 않은 새 경로를 지정 |
 | `--report must be a file path` | 리포트 경로가 기존 폴더이거나 이미 있는 가장 가까운 상위 경로가 파일·끊어진 링크. 파일 이름까지 포함한 경로를 지정 |
-| `--report must be a writable FIFO, socket, terminal, or null device` | 리포트 경로가 쓸 수 없는 FIFO이거나 블록 장치·`/dev/zero` 같은 그 밖의 장치. 일반 파일 경로나 `/dev/null`을 지정 |
+| `--report must be a writable FIFO, socket, terminal, or null device` | 리포트 경로가 쓸 수 없는 FIFO이거나 블록 장치·`/dev/zero` 같은 그 밖의 장치. `.json` 일반 파일 경로나 `/dev/null`을 지정 |
 | `default process report path must be a file path` | 출력 폴더의 `recordersync-report.json`이 폴더이거나, `--output-dir`이나 이미 있는 가장 가까운 상위 경로가 파일·끊어진 링크. `--output-dir`을 확인하거나 다른 `--report`를 지정 |
 | `--report must be in a writable folder` | 리포트를 만들거나 교체할 폴더에 쓸 수 없음. macOS에서 파일로 리디렉션한 `/dev/stdout`·`/dev/fd/N`도 해당. 쓸 수 있는 폴더를 지정하거나 process stdout을 리디렉션 |
 | `default process report path must be in a writable folder` | 출력 폴더나 그 상위 폴더에 기본 `recordersync-report.json`을 쓸 권한이 없음. 다른 `--output-dir`이나 `--report`를 지정 |
