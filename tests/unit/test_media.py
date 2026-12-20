@@ -7,7 +7,7 @@ import os
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
 
 import numpy as np
@@ -15,8 +15,7 @@ import pytest
 
 from recordersync.media import (
     FFPROBE_TIMEOUT_SECONDS,
-    MATROSKA_AUDIO_START_ANALYZE_SECONDS,
-    MATROSKA_AUDIO_START_PROBE_BYTES,
+    MATROSKA_FIRST_AUDIO_PACKETS,
     FFmpegTools,
     MediaError,
     VideoInfo,
@@ -275,19 +274,43 @@ def _default_probe_command(video: Path) -> list[str]:
     return ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(video)]
 
 
+def _first_audio_frame_command(video: Path) -> list[str]:
+    return [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-read_intervals",
+        f"%+#{MATROSKA_FIRST_AUDIO_PACKETS}",
+        "-show_entries",
+        "frame=pts_time",
+        "-of",
+        "json",
+        str(video),
+    ]
+
+
+def _first_audio_frames(*pts_times: str) -> CompletedProcess[str]:
+    payload = {"frames": [{"pts_time": pts_time} for pts_time in pts_times]}
+    return CompletedProcess(["ffprobe"], 0, stdout=json.dumps(payload), stderr="")
+
+
 @pytest.mark.parametrize(
-    ("default_probe", "wide_probe", "expected"),
+    ("default_probe", "first_frame", "expected"),
     [
         # 첫 오디오 패킷이 기본 탐색 범위 밖이면 ffprobe가 오디오 시작을 컨테이너 시작으로 채운다.
-        (("0.000000", "0.000000", "0.000000"), ("0.000000", "0.000000", "6.000000"), 6.0),
-        # 고비트레이트 원본은 1초 남짓한 지연에도 probesize에 먼저 닿아 영상과 컨테이너 시작 시각도 보고하지 않는다.
-        ((None, None, None), ("0.000000", "0.000000", "1.500000"), 1.5),
+        (("0.000000", "0.000000", "0.000000"), "6.000000", 6.0),
+        # 고비트레이트 원본은 기본 탐색 범위에서 시작 시각을 모두 비울 수 있고, 렌더 ffmpeg도 그때 아무것도 빼지 않는다.
+        ((None, None, None), "1.500000", 1.5),
+        # 렌더 ffmpeg가 빼는 기본 탐색의 컨테이너 시작을 기준으로 해야 오디오와 함께 시작한 원본에 차이가 생기지 않는다.
+        (("0.030000", None, "0.030000"), "0.030000", 0.0),
     ],
 )
-def test_매트로스카_영상은_시작_차이가_0이면_넓힌_탐색_범위로_오디오_시작_시각을_다시_읽는다(
+def test_매트로스카_영상은_시작_차이가_0이면_첫_디코딩_프레임으로_오디오_시작_시각을_다시_읽는다(
     tmp_path: Path,
     default_probe: tuple[str | None, str | None, str | None],
-    wide_probe: tuple[str, str, str],
+    first_frame: str,
     expected: float,
 ) -> None:
     video = tmp_path / "clip.mkv"
@@ -295,36 +318,49 @@ def test_매트로스카_영상은_시작_차이가_0이면_넓힌_탐색_범위
 
     with patch(
         "recordersync.media.subprocess.run",
-        side_effect=[_started_probe(_MATROSKA, *default_probe), _started_probe(_MATROSKA, *wide_probe)],
+        side_effect=[_started_probe(_MATROSKA, *default_probe), _first_audio_frames(first_frame)],
     ) as run:
         info = FFmpegTools().probe_video(video)
 
     assert info.audio_start_seconds == pytest.approx(expected)
     assert info.container_format == _MATROSKA
-    assert run.call_count == 2
-    assert run.call_args_list[0].args[0] == _default_probe_command(video)
-    wide_command = run.call_args_list[1].args[0]
-    analyze_index = wide_command.index("-analyzeduration")
-    probesize_index = wide_command.index("-probesize")
-    assert wide_command[analyze_index + 1] == str(MATROSKA_AUDIO_START_ANALYZE_SECONDS * 1_000_000)
-    assert wide_command[probesize_index + 1] == str(MATROSKA_AUDIO_START_PROBE_BYTES)
-    assert wide_command[-1] == str(video)
+    assert [call.args[0] for call in run.call_args_list] == [
+        _default_probe_command(video),
+        _first_audio_frame_command(video),
+    ]
     assert all(call.kwargs["timeout"] == FFPROBE_TIMEOUT_SECONDS for call in run.call_args_list)
 
 
-def test_매트로스카_영상은_넓힌_범위에서도_오디오_시작을_찾지_못하면_시작_차이를_0으로_둔다(tmp_path: Path) -> None:
+def test_매트로스카_영상은_첫_디코딩_프레임이_없으면_시작_차이를_0으로_둔다(tmp_path: Path) -> None:
     video = tmp_path / "clip.webm"
     video.touch()
-    unresolved = ("0.000000", "0.000000", "0.000000")
 
     with patch(
         "recordersync.media.subprocess.run",
-        side_effect=[_started_probe(_MATROSKA, *unresolved), _started_probe(_MATROSKA, *unresolved)],
+        side_effect=[_started_probe(_MATROSKA, "0.000000", "0.000000", "0.000000"), _first_audio_frames()],
     ) as run:
         info = FFmpegTools().probe_video(video)
 
     assert info.audio_start_seconds == 0.0
     assert run.call_count == 2
+
+
+def test_매트로스카_오디오_시작_재확인이_시간을_넘기면_영상_오류로_남긴다(tmp_path: Path) -> None:
+    # 읽는 양이 오디오 지연에 비례해 상한이 없으므로, 아주 늦거나 패킷이 없는 오디오는 시간 초과로 끝날 수 있다.
+    video = tmp_path / "clip.mkv"
+    video.touch()
+
+    with (
+        patch(
+            "recordersync.media.subprocess.run",
+            side_effect=[
+                _started_probe(_MATROSKA, "0.000000", "0.000000", "0.000000"),
+                TimeoutExpired(["ffprobe"], FFPROBE_TIMEOUT_SECONDS),
+            ],
+        ),
+        pytest.raises(MediaError, match="Timed out probing media"),
+    ):
+        FFmpegTools().probe_video(video)
 
 
 @pytest.mark.parametrize(

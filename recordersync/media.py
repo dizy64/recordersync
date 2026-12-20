@@ -24,11 +24,9 @@ SUPPORTED_VIDEO_EXTENSIONS = frozenset({".avi", ".m2ts", ".m4v", ".mkv", ".mov",
 SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
 FFPROBE_TIMEOUT_SECONDS = 30.0
-# Matroska 오디오 시작 시각을 다시 읽을 때의 탐색 상한이다. ffprobe는 이 범위에서 읽은 패킷을 메모리에 보관하므로
-# 바이트 상한이 그 프로세스의 최대 메모리이기도 하다. 9MB/s보다 느린 저장소에서는 상한까지 읽기 전에
-# FFPROBE_TIMEOUT_SECONDS에 닿을 수 있다. 실제 원본에서 이보다 늦게 시작하는 오디오가 확인되면 다시 정한다.
-MATROSKA_AUDIO_START_ANALYZE_SECONDS = 60
-MATROSKA_AUDIO_START_PROBE_BYTES = 256 * 1024 * 1024
+# Matroska 오디오 시작을 다시 읽을 때 디코딩할 카메라 오디오 패킷 수다. AAC priming이나 Vorbis 첫 패킷처럼
+# 소리를 내지 않는 패킷이 앞에 있어도 첫 디코딩 프레임을 얻도록 몇 개를 읽는다.
+MATROSKA_FIRST_AUDIO_PACKETS = 4
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
 FEATURE_HOP_SECONDS = 0.05
@@ -247,8 +245,8 @@ def _audio_start_seconds(
 ) -> float:
     """카메라 오디오 첫 샘플이 입력 컨테이너 시작에서 떨어진 시간.
 
-    FFmpeg는 입력 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이 출력 0초다.
-    시작 시각을 밝히지 않는 원본은 기존처럼 0초로 본다.
+    FFmpeg는 기본 탐색 범위로 연 입력의 시각에서 컨테이너 시작(``format.start_time``)을 빼므로 그 지점이
+    출력 0초다. 시작 시각을 밝히지 않는 원본은 기존처럼 0초로 본다.
     """
 
     if audio_stream is None:
@@ -257,6 +255,10 @@ def _audio_start_seconds(
     container_start = _optional_seconds(file_format.get("start_time"), "start_time")
     if audio_start is None or container_start is None:
         return 0.0
+    return _audio_offset(path, audio_start, container_start, video_stream)
+
+
+def _audio_offset(path: Path, audio_start: float, container_start: float, video_stream: dict[str, Any]) -> float:
     offset = max(0.0, audio_start - container_start)
     if offset > 0:
         # 컨테이너 길이는 오디오 끝까지 포함하므로 영상 스트림 끝과 비교한다. 마지막 프레임 뒤에 시작한 오디오는
@@ -272,6 +274,16 @@ def _audio_start_seconds(
     return offset
 
 
+def _first_frame_seconds(payload: dict[str, Any]) -> float | None:
+    frames = payload.get("frames", [])
+    if not isinstance(frames, list):
+        return None
+    for frame in frames:
+        if isinstance(frame, dict) and frame.get("pts_time") not in (None, "N/A"):
+            return _optional_seconds(frame["pts_time"], "audio frame pts_time")
+    return None
+
+
 def _is_matroska(file_format: dict[str, Any]) -> bool:
     # ffprobe는 MKV와 WebM을 같은 demuxer 이름 "matroska,webm"으로 보고한다.
     return "matroska" in str(file_format.get("format_name", "")).split(",")
@@ -284,14 +296,12 @@ class FFmpegTools:
         self.ffmpeg_path = ffmpeg_path
         self.ffprobe_path = ffprobe_path
 
-    def _probe(self, path: Path, *, search_window: tuple[str, ...] = ()) -> dict[str, Any]:
+    def _probe(self, path: Path, *, query: tuple[str, ...] = ("-show_format", "-show_streams")) -> dict[str, Any]:
         command = [
             self.ffprobe_path,
             "-v",
             "error",
-            *search_window,
-            "-show_format",
-            "-show_streams",
+            *query,
             "-of",
             "json",
             str(path),
@@ -363,7 +373,7 @@ class FFmpegTools:
         )
         audio_start_seconds = _audio_start_seconds(path, file_format, video_stream, audio_stream)
         if audio_start_seconds == 0 and audio_stream is not None and _is_matroska(file_format):
-            audio_start_seconds = self._matroska_audio_start_seconds(path)
+            audio_start_seconds = self._matroska_audio_start_seconds(path, file_format, video_stream)
         return VideoInfo(
             path=path,
             duration_seconds=duration,
@@ -381,31 +391,40 @@ class FFmpegTools:
             audio_start_seconds=audio_start_seconds,
         )
 
-    def _matroska_audio_start_seconds(self, path: Path) -> float:
-        """탐색 범위를 넓혀 Matroska 카메라 오디오의 시작 차이를 다시 읽는다.
+    def _matroska_audio_start_seconds(
+        self,
+        path: Path,
+        file_format: dict[str, Any],
+        video_stream: dict[str, Any],
+    ) -> float:
+        """카메라 오디오의 첫 디코딩 프레임 시각으로 Matroska 원본의 시작 차이를 다시 구한다.
 
         Matroska demuxer는 기본 탐색 범위(analyzeduration 5초, probesize 5MB) 안에서 첫 패킷을 읽지 못한
-        스트림의 start_time을 컨테이너 시작으로 채우거나, 고비트레이트 원본에서는 모든 시작 시각을 비운다.
-        넓힌 범위의 start_time은 FFmpeg 9.1에서 코덱 지연을 건너뛴 첫 디코딩 샘플 시각이고, 8.0.1에서는 첫 패킷
-        시각이지만 8.0.1은 AAC priming을 디코딩하므로 AAC는 두 버전 모두 매칭 기준과 같다. 8.0.1의 Opus만 pre-skip
-        (약 6.5ms)만큼 이르다. 첫 패킷을 -read_intervals로 읽는 방법은 읽기 바이트 상한을 둘 수 없어 쓰지 않는다.
-        상한 안에서도 찾지 못하면 기존처럼 0이다.
+        오디오의 start_time을 컨테이너 시작으로 채우고, 고비트레이트 원본에서는 시작 시각을 모두 비울 수 있다.
+        탐색 범위를 넓혀 다시 읽으면 다른 트랙이 늦거나 비어 있을 때도 상한까지 읽고, 그 start_time이 코덱 지연을
+        반영하는지가 FFmpeg 버전마다 다르다. 그래서 렌더가 카메라 오디오로 쓰는 첫 오디오 트랙(a:0)의 첫 디코딩 프레임
+        시각을 읽는다.
+        읽는 양은 그 오디오의 지연에 비례하고 상한이 없어, 아주 늦거나 패킷이 없는 오디오는 FFPROBE_TIMEOUT_SECONDS에
+        닿아 영상이 오류가 될 수 있다. 렌더 ffmpeg는 기본 탐색 범위로 연 입력의 컨테이너 시작을 빼고 그 값이 없으면
+        빼지 않으므로 같은 기준으로 차이를 구한다. 첫 프레임을 얻지 못하면 기존처럼 0이다.
         """
 
         payload = self._probe(
             path,
-            search_window=(
-                "-analyzeduration",
-                str(MATROSKA_AUDIO_START_ANALYZE_SECONDS * 1_000_000),
-                "-probesize",
-                str(MATROSKA_AUDIO_START_PROBE_BYTES),
+            query=(
+                "-select_streams",
+                "a:0",
+                "-read_intervals",
+                f"%+#{MATROSKA_FIRST_AUDIO_PACKETS}",
+                "-show_entries",
+                "frame=pts_time",
             ),
         )
-        raw_format = payload.get("format", {})
-        file_format = raw_format if isinstance(raw_format, dict) else {}
-        # 같은 파일의 같은 스트림이므로 영상은 첫 probe에서 확인했다. 영상 길이는 Matroska가 보고하지 않는다.
-        video_stream = _first_stream(payload, "video") or {}
-        return _audio_start_seconds(path, file_format, video_stream, _first_stream(payload, "audio"))
+        first_frame = _first_frame_seconds(payload)
+        if first_frame is None:
+            return 0.0
+        container_start = _optional_seconds(file_format.get("start_time"), "start_time")
+        return _audio_offset(path, first_frame, 0.0 if container_start is None else container_start, video_stream)
 
     def extract_features(self, path: Path) -> FloatArray:
         command = [
