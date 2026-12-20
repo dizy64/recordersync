@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -1011,8 +1012,10 @@ def test_메인_처리는_json_확장자가_아닌_FIFO_리포트_경로에_결�
             )
     finally:
         # 거부되어 쓰는 쪽이 열리지 않았으면 기다리는 읽는 쪽을 EOF로 풀어 테스트가 멈추지 않게 한다.
+        # 확인 직후 읽는 쪽이 끝나면 FIFO를 연 쪽이 없어 ENXIO가 나므로 무시한다.
         if reader.is_alive():
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            with contextlib.suppress(OSError):
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
         reader.join(timeout=5)
 
     assert exit_code == 0
@@ -1020,6 +1023,8 @@ def test_메인_처리는_json_확장자가_아닌_FIFO_리포트_경로에_결�
     assert stat.S_ISFIFO(fifo.lstat().st_mode)
 
 
+# .json이 아닌 링크 이름도 확장자 사유보다 원본 보호 사유를 먼저 받아야 한다.
+@pytest.mark.parametrize("report_name", ["report.json", "source-link"])
 @pytest.mark.parametrize("link", ["hard", "symbolic"])
 @pytest.mark.parametrize(
     ("command", "source_name"),
@@ -1035,12 +1040,13 @@ def test_메인은_원본_미디어와_같은_파일인_리포트_경로를_분�
     link: str,
     command: tuple[str, ...],
     source_name: str,
+    report_name: str,
 ) -> None:
     video_dir, audio_dir, video, audio = _source_media(tmp_path)
     (video_dir / "not-analyzed.mkv").write_bytes(b"other source")
     source = tmp_path / source_name
     original = source.read_bytes()
-    report_path = tmp_path / "reports" / "report.json"
+    report_path = tmp_path / "reports" / report_name
     report_path.parent.mkdir()
     if link == "hard":
         report_path.hardlink_to(source)
