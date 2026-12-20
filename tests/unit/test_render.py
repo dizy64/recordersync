@@ -17,7 +17,7 @@ from recordersync.audio_levels import (
     OutputChannelLayout,
 )
 from recordersync.media import VideoInfo
-from recordersync.models import AudioChunk, AudioMatch, MatchStatus, RecordingSession
+from recordersync.models import AudioChunk, AudioMatch, AudioMatchSegment, MatchStatus, RecordingSession
 from recordersync.render import (
     AudioLevelRenderError,
     FFmpegAudioAnalyzer,
@@ -1477,6 +1477,161 @@ def test_폴백_렌더_계획은_카메라_오디오와_겹치지_않는_구간�
                 RenderSegment(_session(), 4.0, 8.0, 2.0, 1.0),
             ),
         )
+
+
+def _recording(duration_seconds: float) -> RecordingSession:
+    return RecordingSession(
+        "session-001",
+        (AudioChunk(Path("REC.wav"), duration_seconds, 48_000, 2, "pcm_f32le", None),),
+    )
+
+
+def _ten_second_video(audio_start_seconds: float) -> VideoInfo:
+    return VideoInfo(
+        Path("clip.mov"),
+        10.0,
+        1920,
+        1080,
+        True,
+        audio_channels=2,
+        audio_start_seconds=audio_start_seconds,
+    )
+
+
+def _match_with(video: VideoInfo, *segments: AudioMatchSegment) -> AudioMatch:
+    first = segments[0]
+    full = len(segments) == 1 and first.video_start_seconds == 0 and first.duration_seconds == video.duration_seconds
+    return AudioMatch(
+        video.path,
+        video.duration_seconds,
+        MatchStatus.MATCHED if full else MatchStatus.PARTIAL,
+        session_id=first.session_id,
+        external_start_seconds=first.external_start_seconds,
+        tempo_ratio=first.tempo_ratio,
+        confidence=0.9,
+        segments=segments,
+    )
+
+
+def _full_match(video: VideoInfo, external_start: float, tempo_ratio: float) -> AudioMatch:
+    # 매칭기는 전체 일치 구간 길이에 영상 컨테이너 길이를 넣는다.
+    return _match_with(
+        video,
+        AudioMatchSegment("session-001", 0.0, external_start, video.duration_seconds, tempo_ratio, confidence=0.9),
+    )
+
+
+_LATE_AUDIO_RANGES = [
+    # (외부 시작, tempo, 실제로 읽는 녹음 끝, 출력 0초의 외부 seek)
+    # 카메라 오디오가 0.5초 늦으면 녹음을 0.5*tempo 앞에서 읽고, 영상 끝 뒤로 밀린 0.5초는 읽지 않는다.
+    pytest.param(3.0, 1.0, 12.5, 2.5, id="seek"),
+    pytest.param(3.0, 1.002, 3.0 + 9.5 * 1.002, 3.0 - 0.5 * 1.002, id="tempo"),
+    # 앞당길 녹음이 모자라면 녹음 0초부터 읽고 앞을 무음으로 채운다.
+    pytest.param(0.2, 1.0, 9.7, 0.0, id="lead-silence"),
+]
+
+
+@pytest.mark.parametrize("mode", [RenderMode.REPLACE, RenderMode.MIX, RenderMode.FALLBACK])
+@pytest.mark.parametrize(("external_start", "tempo_ratio", "read_end", "expected_seek"), _LATE_AUDIO_RANGES)
+def test_렌더_계획은_늦게_시작한_카메라_오디오에서_실제로_읽는_녹음_끝까지만_요구한다(
+    mode: RenderMode,
+    external_start: float,
+    tempo_ratio: float,
+    read_end: float,
+    expected_seek: float,
+) -> None:
+    video = _ten_second_video(0.5)
+
+    plan = build_render_plan(
+        _full_match(video, external_start, tempo_ratio),
+        video,
+        _recording(read_end),
+        Path("replace"),
+        mode=mode,
+    )
+
+    assert plan.external_placements[0].seek_seconds == pytest.approx(expected_seek)
+
+
+@pytest.mark.parametrize("mode", [RenderMode.REPLACE, RenderMode.MIX, RenderMode.FALLBACK])
+@pytest.mark.parametrize(("external_start", "tempo_ratio", "read_end", "expected_seek"), _LATE_AUDIO_RANGES)
+def test_렌더_계획은_실제로_읽는_녹음_끝보다_짧은_녹음을_거부한다(
+    mode: RenderMode,
+    external_start: float,
+    tempo_ratio: float,
+    read_end: float,
+    expected_seek: float,
+) -> None:
+    video = _ten_second_video(0.5)
+
+    with pytest.raises(ValueError, match="render segment exceeds recording session duration"):
+        build_render_plan(
+            _full_match(video, external_start, tempo_ratio),
+            video,
+            _recording(read_end - 0.01),
+            Path("replace"),
+            mode=mode,
+        )
+
+
+@pytest.mark.parametrize("mode", [RenderMode.REPLACE, RenderMode.MIX, RenderMode.FALLBACK])
+def test_렌더_계획은_카메라_오디오가_함께_시작하면_영상_끝까지의_녹음을_요구한다(mode: RenderMode) -> None:
+    video = _ten_second_video(0.0)
+    match = _full_match(video, 3.0, 1.0)
+
+    plan = build_render_plan(match, video, _recording(13.0), Path("replace"), mode=mode)
+
+    assert plan.external_placements[0].seek_seconds == pytest.approx(3.0)
+    with pytest.raises(ValueError, match="render segment exceeds recording session duration"):
+        build_render_plan(match, video, _recording(12.99), Path("replace"), mode=mode)
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        # 0초에서 시작하지 않는 중간 구간은 시작 차이만큼 늦게 놓일 뿐 같은 녹음 범위를 읽는다.
+        pytest.param(AudioMatchSegment("session-001", 2.0, 3.0, 3.0, confidence=0.9), id="middle"),
+        # 0초에서 시작해도 영상 끝 전에 끝나는 구간은 앞당겨 읽은 만큼 더 길게 읽어 녹음 끝이 같다.
+        pytest.param(AudioMatchSegment("session-001", 0.0, 3.0, 3.0, confidence=0.9), id="from-start"),
+    ],
+)
+def test_폴백_렌더_계획은_영상_끝_전에_끝나는_구간의_녹음_범위를_그대로_요구한다(
+    segment: AudioMatchSegment,
+) -> None:
+    video = _ten_second_video(0.5)
+    match = _match_with(video, segment)
+
+    build_render_plan(match, video, _recording(6.0), Path("replace"), mode=RenderMode.FALLBACK)
+    with pytest.raises(ValueError, match="render segment exceeds recording session duration"):
+        build_render_plan(match, video, _recording(5.99), Path("replace"), mode=RenderMode.FALLBACK)
+
+
+def test_폴백_렌더_계획은_영상_끝_뒤로_밀린_마지막_구간의_녹음을_요구하지_않는다() -> None:
+    # 카메라 오디오 5초부터 영상 끝까지 일치한 구간은 출력 5.5초부터 놓여 마지막 0.5초가 출력 밖으로 잘린다.
+    video = _ten_second_video(0.5)
+    match = _match_with(video, AudioMatchSegment("session-001", 5.0, 3.0, 5.0, confidence=0.9))
+
+    plan = build_render_plan(match, video, _recording(7.5), Path("replace"), mode=RenderMode.FALLBACK)
+
+    assert plan.external_placements[0].output_start_seconds == pytest.approx(5.5)
+    with pytest.raises(ValueError, match="render segment exceeds recording session duration"):
+        build_render_plan(match, video, _recording(7.49), Path("replace"), mode=RenderMode.FALLBACK)
+
+
+def test_폴백_렌더_계획은_뒤에_구간이_이어지는_배치의_밀린_녹음까지_요구한다() -> None:
+    # fallback은 파트를 시각이 아니라 길이로 이으므로 앞 파트가 녹음 끝에서 짧아지면 뒤 파트가 앞당겨진다.
+    # 카메라 오디오 첫 샘플부터의 9.8초 구간은 출력 0초부터 10.3초까지 놓이며, 뒤 구간이 있으므로
+    # 밀린 0.3초도 읽어야 한다.
+    video = _ten_second_video(0.5)
+    match = _match_with(
+        video,
+        AudioMatchSegment("session-001", 0.0, 3.5, 9.8, confidence=0.9),
+        AudioMatchSegment("session-001", 9.85, 5.0, 0.15, confidence=0.9),
+    )
+
+    build_render_plan(match, video, _recording(13.3), Path("replace"), mode=RenderMode.FALLBACK)
+    with pytest.raises(ValueError, match="render segment exceeds recording session duration"):
+        build_render_plan(match, video, _recording(13.0), Path("replace"), mode=RenderMode.FALLBACK)
 
 
 def _copyable_video(**overrides: object) -> VideoInfo:
