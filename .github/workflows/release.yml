@@ -117,8 +117,8 @@ jobs:
           CANDIDATE: ${{ needs.preview.outputs.candidate }}
         run: |
           set -euo pipefail
-          test "$(gh api repos/{owner}/{repo}/commits/main --jq .sha)" = "$GITHUB_SHA"
-          test "$(gh api repos/{owner}/{repo}/git/ref/heads/release/next --jq .object.sha)" = "$CANDIDATE"
+          test "$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api 'repos/{owner}/{repo}/git/ref/heads/release/next' --jq .object.sha)" = "$CANDIDATE"
           gh auth setup-git
           git push origin HEAD:refs/heads/release/next
           echo "release/next → main PR을 열어 CI와 리뷰를 확인하세요." >> "$GITHUB_STEP_SUMMARY"
@@ -190,9 +190,9 @@ jobs:
           test -s "$sdist"
           tag="v$VERSION"
           refs=$(gh api "repos/{owner}/{repo}/git/matching-refs/tags/$tag" --jq '.[].ref')
-          test "$(gh api repos/{owner}/{repo}/commits/main --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)" = "$GITHUB_SHA"
           if ! grep -Fxq "refs/tags/$tag" <<< "$refs"; then
-            gh api --method POST repos/{owner}/{repo}/git/refs -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+            gh api --method POST 'repos/{owner}/{repo}/git/refs' -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
           fi
           if [[ "$(gh api "repos/{owner}/{repo}/commits/refs/tags/$tag" --jq .sha)" != "$GITHUB_SHA" ]]; then
             echo "::error::이미 다른 커밋을 가리키는 태그입니다."
