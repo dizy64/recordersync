@@ -10,16 +10,21 @@ import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 
-def _project_version(root: Path) -> str:
-    with (root / "pyproject.toml").open("rb") as file:
-        document: dict[str, Any] = tomllib.load(file)
+def _project_version(data: bytes) -> str:
+    document = tomllib.loads(data.decode("utf-8"))
     version = document.get("project", {}).get("version")
     if not isinstance(version, str) or not version:
         raise ValueError("pyproject.toml의 project.version을 찾을 수 없습니다")
     return version
+
+
+def _validate_lock(data: bytes, project_version: str) -> None:
+    packages = tomllib.loads(data.decode("utf-8")).get("package", [])
+    versions = [package.get("version") for package in packages if package.get("name") == "recordersync"]
+    if versions != [project_version]:
+        raise ValueError("uv.lock에 일치하는 recordersync 버전이 하나만 있어야 합니다")
 
 
 def _package_version(root: Path) -> ast.Constant:
@@ -58,17 +63,12 @@ def validate_release_version(root: Path, tag: str | None = None) -> str:
         if (root / name).is_symlink():
             raise ValueError(f"버전 파일 경로에 심볼릭 링크를 사용할 수 없습니다: {name}")
 
-    project_version = _project_version(root)
+    project_version = _project_version((root / "pyproject.toml").read_bytes())
     package_version = _package_version(root).value
     if project_version != package_version:
         raise ValueError(f"버전 불일치: pyproject.toml {project_version}, recordersync {package_version}")
 
-    with (root / "uv.lock").open("rb") as file:
-        packages = tomllib.load(file).get("package", [])
-    versions = [package.get("version") for package in packages if package.get("name") == "recordersync"]
-    if versions != [project_version]:
-        raise ValueError("uv.lock에 일치하는 recordersync 버전이 하나만 있어야 합니다")
-
+    _validate_lock((root / "uv.lock").read_bytes(), project_version)
     if tag is not None:
         expected_tag = f"v{project_version}"
         if tag != expected_tag:
@@ -107,6 +107,10 @@ def _prepare(root: Path, current: str, version: str) -> None:
         if data.count(old) != 1:
             raise ValueError(f"기존 버전 선언을 특정할 수 없습니다: {name}")
         updates[path] = data.replace(old, f'{field} = "{version}"'.encode())
+    # 주석이나 다른 설정의 문자열만 바뀐 경우 원본 세 파일을 그대로 둔다.
+    if _project_version(updates[root / "pyproject.toml"]) != version:
+        raise ValueError("pyproject.toml의 project.version이 변경되지 않았습니다")
+    _validate_lock(updates[root / "uv.lock"], version)
     for path, content in updates.items():
         path.write_bytes(content)
     validate_release_version(root, f"v{version}")

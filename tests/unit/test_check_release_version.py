@@ -140,3 +140,16 @@ def test_패키지_버전을_중복_선언하면_거부한다(tmp_path: Path) ->
     (tmp_path / "recordersync" / "__init__.py").write_text('__version__ = "0.4.0"\n__version__ = "0.3.0"\n')
     with pytest.raises(ValueError, match="__version__"):
         validate_release_version(tmp_path, "v0.4.0")
+
+
+def test_주석만_바뀌는_버전_치환은_쓰기_전에_거부한다(tmp_path: Path) -> None:
+    _write_versions(tmp_path, project="0.4.0", package="0.4.0")
+    project = tmp_path / "pyproject.toml"
+    project.write_text("""[project]
+name = "recordersync"
+version = '0.4.0'  # version = "0.4.0"
+""")
+    files = [project, tmp_path / "uv.lock", tmp_path / "recordersync" / "__init__.py"]
+    before = [path.read_bytes() for path in files]
+    assert main(["--root", str(tmp_path), "v0.4.0", "--next", "patch", "--prepare", "0.4.1"]) == 1
+    assert [path.read_bytes() for path in files] == before
