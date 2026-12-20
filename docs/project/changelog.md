@@ -35,7 +35,7 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 - 분석 재사용 입력에 영상별 `audio_start_seconds`가 필수로 추가되어 `analysis_inputs` v4가 된다. 알 수 없는 필드를 거부하는 v4 스키마와 호환되지 않으므로 REPORT_VERSION 5와 별도 스키마로 분리하고 v4·v3·v2 스키마를 보존한다.
 - 이전 버전으로 저장한 분석 리포트는 재사용을 거부하므로 `analyze --report`를 다시 실행한다.
 - 리포트의 `external_start_seconds`와 `segments` 시각은 이전과 같이 카메라 오디오 첫 샘플 기준이다.
-- 공개 API `RenderSegment`는 생성할 때 녹음 길이를 검증하지 않는다. 같은 검증을 카메라 오디오 시작 차이를 아는 `RenderPlan` 생성 단계(`build_render_plan()` 포함)에서 같은 오류 메시지로 한다. 한 계획이 여러 검증에 걸리면 영상 처리 방식, 모드, 구간 겹침·영상 길이 오류가 녹음 범위 오류보다 먼저 보고될 수 있다.
+- 공개 API `RenderSegment`는 생성할 때 녹음 길이를 검증하지 않는다. 같은 검증을 카메라 오디오 시작 차이를 아는 `RenderPlan` 생성 단계(`build_render_plan()` 포함)에서 같은 오류 메시지로 한다. 한 계획이 여러 검증에 걸리면 `RenderPlan`의 다른 검증 오류가 녹음 범위 오류보다 먼저 보고될 수 있다.
 
 ## 0.5.0 - 2026-12-19
 
