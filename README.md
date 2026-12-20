@@ -224,7 +224,7 @@ uv run recordersync process ~/Videos/day1 \
 
 부분 일치의 자동 추천은 confidence 0.75, peak margin 0.05, 영상 커버리지 10% 이상이고, 영상 길이의 25% 또는 30초 중 짧은 값 이상인 연속 일치 구간이 있을 때만 `fallback`입니다. 짧고 분산된 반복음 오탐은 `partial`이어도 처리 보류로 표시합니다.
 
-종료 코드는 전체 성공 `0`, 일부 미매칭·애매함·오류 `2`, 입력이나 세션 분석의 치명적 실패 `1`입니다. 잘못된 인자도 `2`로 끝나지만 이때는 분석을 시작하지 않고 JSON과 리포트를 쓰지 않습니다. 리포트 경로가 폴더이거나 쓸 수 없는 폴더·지원하지 않는 장치에 있거나 원본·입력 분석 리포트와 겹치면 분석 전에 `1`로 끝납니다. fallback process에서 렌더된 `partial`은 성공에 포함되지만 analyze의 부분 진단은 종료 코드 2입니다. `process`는 기본적으로 출력 디렉터리에 `recordersync-report.json`을 저장합니다.
+종료 코드는 전체 성공 `0`, 일부 미매칭·애매함·오류 `2`, 입력이나 세션 분석의 치명적 실패 `1`입니다. 잘못된 인자도 `2`로 끝나지만 이때는 분석을 시작하지 않고 JSON과 리포트를 쓰지 않습니다. 리포트 경로가 폴더이거나 쓸 수 없는 폴더·지원하지 않는 장치에 있거나 원본·입력 분석 리포트와 겹치거나, `.json`이 아닌 이름의 일반 파일이면 분석 전에 `1`로 끝납니다. fallback process에서 렌더된 `partial`은 성공에 포함되지만 analyze의 부분 진단은 종료 코드 2입니다. `process`는 기본적으로 출력 디렉터리에 `recordersync-report.json`을 저장합니다.
 
 선택된 오디오·영상 파일과 오디오 분석/영상 매칭/렌더 진행률은 표준 오류에 표시합니다. `analyze`의 기본 stdout은 사람용 목록이며 `--json`을 지정하면 기존 전체 JSON으로 바뀝니다. `process` stdout과 `--report` 파일은 계속 JSON을 사용합니다.
 
@@ -235,7 +235,7 @@ uv run recordersync process ~/Videos/day1 \
 --output-dir DIR              출력 디렉터리(기본: VIDEO_DIR/replace)
 --output-prefix TEXT          출력 파일명 앞에 붙일 문자열(기본: 없음)
 --output-suffix TEXT          출력 파일명 뒤에 붙일 문자열(기본: 없음)
---report PATH                 JSON 리포트 저장 경로(영상·오디오 확장자와 원본 미디어를 가리키는 경로는 거부)
+--report PATH                 JSON 리포트 저장 경로(일반 파일은 .json 확장자만 허용, 원본 미디어를 가리키는 경로는 거부)
 --report-language ko|en       리포트 사유 언어(기본: ko)
 --json                        analyze 전체 JSON을 stdout에 출력
 --partial                     기본 부분 구간 분석을 명시적으로 유지(호환 옵션)
