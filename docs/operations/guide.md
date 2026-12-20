@@ -374,7 +374,7 @@ esac
 | `Failed to publish output` | 렌더한 임시 파일을 출력 경로로 옮기지 못함. 출력 디스크 공간과 폴더 권한, 출력 자리에 새로 생긴 폴더를 확인하고 다시 실행 |
 | `Unsupported analysis input version` | 영상 처리 판정 정보가 없는 이전 분석 리포트. `analyze --report`를 다시 실행 |
 | `--report must not use a video or audio file extension` | 리포트 경로를 `.json` 이름으로 다시 지정 |
-| `--report must use the .json extension` | 일반 파일 리포트 경로가 `.json`으로 끝나지 않음(대소문자 무시). `.json` 이름으로 다시 지정. FIFO·터미널·`/dev/null`은 해당하지 않음 |
+| `--report must use the .json extension` | 일반 파일 리포트 경로가 `.json`으로 끝나지 않음(대소문자 무시). `.json` 이름으로 다시 지정. FIFO·소켓·터미널·`/dev/null`은 해당하지 않음 |
 | `Report path must not replace source media` | 리포트 경로가 원본 영상·레코더 오디오와 같은 파일인 링크. 원본과 연결되지 않은 새 경로를 지정 |
 | `--report must be a file path` | 리포트 경로가 기존 폴더이거나 이미 있는 가장 가까운 상위 경로가 파일·끊어진 링크. 파일 이름까지 포함한 경로를 지정 |
 | `--report must be a writable FIFO, socket, terminal, or null device` | 리포트 경로가 쓸 수 없는 FIFO이거나 블록 장치·`/dev/zero` 같은 그 밖의 장치. 일반 파일 경로나 `/dev/null`을 지정 |
