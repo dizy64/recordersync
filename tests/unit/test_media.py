@@ -416,6 +416,18 @@ def test_원본_판정은_경로_stat의_장치_번호가_달라도_연_파일�
     assert is_source_media_file(report_path, (video_dir,))
 
 
+def test_원본_판정은_탐색에서_빠지는_AppleDouble_파일도_원본_폴더의_미디어로_본다(tmp_path: Path) -> None:
+    # 탐색은 `._` 파일을 고르지 않지만, 원본의 확장 속성을 담고 있어 리포트로 교체하면 안 된다.
+    video_dir = tmp_path / "video"
+    video_dir.mkdir()
+    appledouble = video_dir / "._clip.mov"
+    appledouble.write_bytes(b"appledouble")
+    report_path = tmp_path / "report.json"
+    report_path.hardlink_to(appledouble)
+
+    assert is_source_media_file(report_path, (video_dir,))
+
+
 def test_열린_파일_식별자는_FIFO를_열지_않는다(tmp_path: Path) -> None:
     # 쓰는 쪽이 기다리는 FIFO를 검증에서 열었다 닫으면 실제 읽기 전에 데이터가 사라진다.
     fifo = tmp_path / "analysis.fifo"

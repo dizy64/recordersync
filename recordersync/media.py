@@ -25,8 +25,10 @@ SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENS
 
 # macOS가 exFAT처럼 확장 속성을 저장하지 못하는 볼륨에 만드는 AppleDouble 파일(`._<원래 이름>`)은
 # 원본과 확장자가 같지만 미디어가 아니므로 탐색하지 않는다. 사용자가 숨긴 다른 `.` 파일은 원본일 수 있어 탐색한다.
-# 원본 보호 판정(`is_source_media_file`, `SourceMediaIndex`)은 이 파일을 계속 원본 폴더의 미디어로 본다.
-# 원본의 확장 속성을 담고 있어 교체하면 그 정보를 잃기 때문이다.
+# 원본 폴더 안의 영상 확장자 출력 자리(`SourceMediaIndex`)와 리포트 경로(`is_source_media_file`) 판정은 탐색 목록과
+# 무관하게 폴더 기준으로 보므로 이 파일도 계속 보호한다. 원본의 확장 속성을 담고 있어 교체하면 그 정보를 잃기 때문이다.
+# 탐색 목록으로 모으는 다른 폴더 하드 링크 비교에서는 빠지지만, 출력은 원자 교체라 링크된 이 파일의 내용은
+# 바뀌지 않는다.
 _APPLEDOUBLE_PREFIX = "._"
 
 FFPROBE_TIMEOUT_SECONDS = 30.0

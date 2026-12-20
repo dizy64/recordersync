@@ -997,9 +997,11 @@ def test_렌더러는_대소문자만_다른_원본_경로를_덮어쓰지_않�
     assert source.read_bytes() == b"source"
 
 
-def test_렌더러는_원본_폴더에_이미_있는_다른_영상을_덮어쓰지_않는다(tmp_path: Path) -> None:
+# 탐색에서 빠지는 AppleDouble 파일(`._clip.mp4`)도 원본의 확장 속성을 담고 있어 교체하면 안 된다.
+@pytest.mark.parametrize("other_name", ["clip.mp4", "._clip.mp4"])
+def test_렌더러는_원본_폴더에_이미_있는_다른_영상을_덮어쓰지_않는다(tmp_path: Path, other_name: str) -> None:
     source = tmp_path / "clip.mov"
-    other_source = tmp_path / "clip.mp4"
+    other_source = tmp_path / other_name
     source.write_bytes(b"source")
     other_source.write_bytes(b"other source")
     plan = RenderPlan(replace(_video(), path=source), _session(), other_source, 0, 1, overwrite=True)
