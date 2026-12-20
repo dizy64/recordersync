@@ -24,6 +24,11 @@ SUPPORTED_VIDEO_EXTENSIONS = frozenset({".avi", ".m2ts", ".m4v", ".mkv", ".mov",
 SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
 FFPROBE_TIMEOUT_SECONDS = 30.0
+# Matroska 오디오 시작 시각을 다시 읽을 때의 탐색 상한이다. ffprobe는 이 범위에서 읽은 패킷을 메모리에 보관하므로
+# 바이트 상한이 그 프로세스의 최대 메모리이기도 하다. 9MB/s보다 느린 저장소에서는 상한까지 읽기 전에
+# FFPROBE_TIMEOUT_SECONDS에 닿을 수 있다. 실제 원본에서 이보다 늦게 시작하는 오디오가 확인되면 다시 정한다.
+MATROSKA_AUDIO_START_ANALYZE_SECONDS = 60
+MATROSKA_AUDIO_START_PROBE_BYTES = 256 * 1024 * 1024
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
 FEATURE_HOP_SECONDS = 0.05
@@ -267,6 +272,11 @@ def _audio_start_seconds(
     return offset
 
 
+def _is_matroska(file_format: dict[str, Any]) -> bool:
+    # ffprobe는 MKV와 WebM을 같은 demuxer 이름 "matroska,webm"으로 보고한다.
+    return "matroska" in str(file_format.get("format_name", "")).split(",")
+
+
 class FFmpegTools:
     """외부 프로세스를 한 경계에 모은 FFmpeg/ffprobe 서비스."""
 
@@ -274,11 +284,12 @@ class FFmpegTools:
         self.ffmpeg_path = ffmpeg_path
         self.ffprobe_path = ffprobe_path
 
-    def _probe(self, path: Path) -> dict[str, Any]:
+    def _probe(self, path: Path, *, search_window: tuple[str, ...] = ()) -> dict[str, Any]:
         command = [
             self.ffprobe_path,
             "-v",
             "error",
+            *search_window,
             "-show_format",
             "-show_streams",
             "-of",
@@ -350,6 +361,9 @@ class FFmpegTools:
             file_format.get("duration", video_stream.get("duration")),
             "duration",
         )
+        audio_start_seconds = _audio_start_seconds(path, file_format, video_stream, audio_stream)
+        if audio_start_seconds == 0 and audio_stream is not None and _is_matroska(file_format):
+            audio_start_seconds = self._matroska_audio_start_seconds(path)
         return VideoInfo(
             path=path,
             duration_seconds=duration,
@@ -364,8 +378,34 @@ class FFmpegTools:
             has_display_transform=_has_display_transform(video_stream),
             color_primaries=_optional_text(video_stream.get("color_primaries")),
             color_space=_optional_text(video_stream.get("color_space")),
-            audio_start_seconds=_audio_start_seconds(path, file_format, video_stream, audio_stream),
+            audio_start_seconds=audio_start_seconds,
         )
+
+    def _matroska_audio_start_seconds(self, path: Path) -> float:
+        """탐색 범위를 넓혀 Matroska 카메라 오디오의 시작 차이를 다시 읽는다.
+
+        Matroska demuxer는 기본 탐색 범위(analyzeduration 5초, probesize 5MB) 안에서 첫 패킷을 읽지 못한
+        스트림의 start_time을 컨테이너 시작으로 채우거나, 고비트레이트 원본에서는 모든 시작 시각을 비운다.
+        넓힌 범위의 start_time은 FFmpeg 9.1에서 코덱 지연을 건너뛴 첫 디코딩 샘플 시각이고, 8.0.1에서는 첫 패킷
+        시각이지만 8.0.1은 AAC priming을 디코딩하므로 AAC는 두 버전 모두 매칭 기준과 같다. 8.0.1의 Opus만 pre-skip
+        (약 6.5ms)만큼 이르다. 첫 패킷을 -read_intervals로 읽는 방법은 읽기 바이트 상한을 둘 수 없어 쓰지 않는다.
+        상한 안에서도 찾지 못하면 기존처럼 0이다.
+        """
+
+        payload = self._probe(
+            path,
+            search_window=(
+                "-analyzeduration",
+                str(MATROSKA_AUDIO_START_ANALYZE_SECONDS * 1_000_000),
+                "-probesize",
+                str(MATROSKA_AUDIO_START_PROBE_BYTES),
+            ),
+        )
+        raw_format = payload.get("format", {})
+        file_format = raw_format if isinstance(raw_format, dict) else {}
+        # 같은 파일의 같은 스트림이므로 영상은 첫 probe에서 확인했다. 영상 길이는 Matroska가 보고하지 않는다.
+        video_stream = _first_stream(payload, "video") or {}
+        return _audio_start_seconds(path, file_format, video_stream, _first_stream(payload, "audio"))
 
     def extract_features(self, path: Path) -> FloatArray:
         command = [
