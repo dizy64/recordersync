@@ -23,6 +23,9 @@ uv run ruff check "${staged_python_files[@]}" || fail "Ruff lint 실패"
 info "Ruff format 검사 중..."
 uv run ruff format --check "${staged_python_files[@]}" || fail "Ruff format 실패"
 
+info "문서 링크 검사 중..."
+uv run python scripts/check_markdown_links.py || fail "문서 링크 검사 실패"
+
 info "mypy strict 검사 중..."
 uv run mypy recordersync || fail "mypy 실패"
 

@@ -50,7 +50,7 @@
 ## 검증과 병합
 
 - 정책 변경은 I/O와 분리해 관련 단위 테스트에서 의도한 실패를 먼저 확인하고 최소 구현 후 다시 검증한다. 문서 변경은 diff와 링크, 언급한 명령·계약의 실제 동작을 대조한다. 변동하는 테스트 수나 커버리지는 지침에 고정하지 않는다.
-- `bash scripts/check.sh`로 Ruff, strict mypy, 문서 링크·버전, 단위 테스트, 의존성 감사와 패키지 빌드를 확인한다. 알고리즘 변경은 전체 테스트와 `uv run python scripts/benchmark_matcher.py`도 실행한다.
+- `bash scripts/check.sh`로 Ruff(복잡도 포함), strict mypy, 문서 링크·버전, 단위 테스트와 커버리지 하한, 의존성 감사와 패키지 빌드를 동시에 확인한다. 통과한 검사는 한 줄, 실패한 검사는 전체 출력을 표시한다. 알고리즘 변경은 전체 테스트와 `uv run python scripts/benchmark_matcher.py`도 실행한다.
 - 실제 CLI·코덱 경계는 `bash scripts/test-e2e.sh`로 검증한다. 임시 디렉터리의 고정 seed 합성 미디어만 사용하고 사용자 파일과 네트워크에 접근하지 않는다.
 - PR에는 변경 이유와 검증 근거, 관련 성능·데이터 안전 영향과 남은 위험을 기록한다. 최신 대상 브랜치 기준 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과와 리뷰 대화 해소를 확인하고 GitHub PR에서 병합한다. 병합 후 개별 작업 브랜치를 정리한다.
 - 긴급 상황에도 보호 규칙을 우회하지 않는다. 보호 설정 변경이 필요하면 이유와 복구 시점을 먼저 기록하고 별도 승인을 받는다.

@@ -4,7 +4,7 @@
 
 RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg·ffprobe·파일 시스템·네트워크는 도메인 정책과 분리하고 목/스텁으로 대체한다. 별도의 E2E는 공개 가능한 합성 미디어를 임시 디렉터리에 만들고 실제 CLI와 FFmpeg 경계만 확인한다.
 
-현재 테스트 개수와 커버리지는 `bash scripts/check.sh` 및 GitHub Actions 결과를 정본으로 사용한다. 새 변경은 커버리지를 85% 아래로 떨어뜨리지 않고, 변경된 비즈니스 분기의 정상·경계·오류를 직접 검증해야 한다.
+현재 테스트 개수와 커버리지는 `bash scripts/check.sh` 및 GitHub Actions 결과를 정본으로 사용한다. 단위 테스트 커버리지가 `pyproject.toml`의 하한 85%보다 낮으면 두 검사 모두 실패한다. 새 변경은 변경된 비즈니스 분기의 정상·경계·오류를 직접 검증해야 한다.
 
 ## 현재 테스트 지도
 
@@ -161,7 +161,7 @@ uv run pytest tests/unit -q
 bash scripts/test-e2e.sh
 
 # 커버리지 상세
-uv run pytest tests/unit --cov=recordersync --cov-report=term-missing
+uv run pytest tests/unit --cov --cov-report=term-missing
 ```
 
 ## 성능 테스트
