@@ -144,7 +144,7 @@ uv sync
 uv run pytest tests/unit -q
 ```
 
-동작을 바꿀 때는 관련 테스트 파일에서 의도한 실패를 확인한 뒤 구현한다. 문서만 바꾸면 diff·링크·명령을 실제 코드와 대조한다. 완료 시 전체 검사, 벤치 필요 여부, 비밀정보·미디어 추적 여부, 문서 갱신 여부를 확인한 뒤 작업 브랜치 PR을 만든다. `main` 직접 commit/push/merge는 금지하며 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과 후 GitHub PR에서 병합한다.
+동작을 바꿀 때는 관련 테스트 파일에서 의도한 실패를 확인한 뒤 구현한다. 문서만 바꾸면 diff·링크·명령을 실제 코드와 대조한다. 완료 시 전체 검사, 벤치 필요 여부, 비밀정보·미디어 추적 여부, 문서 갱신 여부를 확인한 뒤 작업 브랜치 PR을 만든다. 기능이 바뀌는 변경은 `main`에 직접 commit/push/merge하지 않으며 `Unit Tests`, `Synthetic FFmpeg E2E`, `Lint, Types, Security, Complexity, Build` 통과 후 GitHub PR에서 병합한다.
 
 ## 배포·전역 설치 인수인계
 
