@@ -128,7 +128,7 @@ jobs:
             - `CLAUDE.md`와 아래 저장소별 계약 위반.
 
             ## 저장소별 중점
-            - 개별 작업 PR은 `release/next`를 대상으로 하며 프로젝트 버전을 유지합니다. `release/next`에서 `main`으로 보내는 릴리스 PR에서만 `pyproject.toml`, `recordersync/__init__.py`, `uv.lock`의 RecorderSync 버전을 한 번에 올리고 `docs/releases/vX.Y.Z.md`에 실제 변경과 업데이트 주의 사항을 담았는지 확인합니다. 의존성 버전 변경과 구분합니다.
+            - 기능이 바뀌는 개별 작업 PR은 `release/next`를 대상으로 하며 프로젝트 버전을 유지합니다. 문서, 테스트, CI, 개발 환경처럼 기능이 바뀌지 않는 PR은 버전을 올리지 않고 `main`을 대상으로 해도 됩니다. `main` 대상 PR에 버전 변경 없이 제품 동작이나 배포 의존성의 변경이 섞였다면 지적합니다. 기능 변경을 담아 `release/next`에서 `main`으로 보내는 릴리스 PR에서만 `pyproject.toml`, `recordersync/__init__.py`, `uv.lock`의 RecorderSync 버전을 한 번에 올리고 `docs/releases/vX.Y.Z.md`에 실제 변경과 업데이트 주의 사항을 담았는지 확인합니다. 의존성 버전 변경과 구분합니다.
             - 원본 미디어를 수정·이동·삭제하지 않는지, 출력 경로가 원본 영상이나 원본 폴더의 기존 영상과 겹치지 않는지 확인합니다.
             - `ambiguous`·`unmatched`·`error`는 렌더하지 않고 `partial`은 `fallback`을 명시할 때만 렌더하며, dry-run과 process가 `is_renderable_match()` 판정을 공유해야 합니다.
             - 사용자가 명시하지 않은 mix·fallback·overwrite를 자동 선택하거나 `analyze` 추천이 process 모드·종료 코드·렌더 여부를 바꾸면 계약 위반입니다.

@@ -1,6 +1,6 @@
 # 릴리스 절차
 
-한 주기의 작업을 `release/next`에 모아 프로젝트 버전을 한 번 올린다. [Release 워크플로](../../.github/workflows/release.yml)는 **Actions → Release → Run workflow**에서 실행 브랜치로 항상 `main`을 선택한다. 태그 push로는 실행되지 않는다. 배포 대상은 GitHub Release이며 PyPI에는 게시하지 않는다.
+한 주기의 기능 변경을 `release/next`에 모아 프로젝트 버전을 한 번 올린다. 문서, 테스트, CI, 개발 환경처럼 기능이 바뀌지 않는 변경은 이 절차 없이 `main`에 바로 반영한다. 릴리스 PR을 병합한 뒤 `publish`가 끝날 때까지는 반영하지 않는다. [Release 워크플로](../../.github/workflows/release.yml)는 **Actions → Release → Run workflow**에서 실행 브랜치로 항상 `main`을 선택한다. 태그 push로는 실행되지 않는다. 배포 대상은 GitHub Release이며 PyPI에는 게시하지 않는다.
 
 | operation | part | version | 결과 |
 | --- | --- | --- | --- |
@@ -19,11 +19,11 @@ git fetch origin main --tags
 git push origin refs/remotes/origin/main:refs/heads/release/next
 ```
 
-[개발 가이드](../../CONTRIBUTING.md)에 따라 개별 작업은 `release/next`에서 분기하고 이 브랜치로 PR을 보낸다. `main` 보호 규칙은 `release/next`에 자동 적용되지 않으므로 각 PR의 최종 CI·자동 리뷰와 미해결 의견을 직접 확인한 뒤 병합한다. 프로젝트 버전과 태그는 유지한다. 사용자에게 보이는 변경은 [변경 이력](../project/changelog.md)의 Unreleased에 모은다.
+[개발 가이드](../../CONTRIBUTING.md)에 따라 기능이 바뀌는 작업은 `release/next`에서 분기하고 이 브랜치로 PR을 보낸다. `main` 보호 규칙은 `release/next`에 자동 적용되지 않으므로 각 PR의 최종 CI·자동 리뷰와 미해결 의견을 직접 확인한 뒤 병합한다. 프로젝트 버전과 태그는 유지한다. 사용자에게 보이는 변경은 [변경 이력](../project/changelog.md)의 Unreleased에 모은다.
 
 ## 2. preview와 릴리스 노트
 
-최신 `main`이 후보 브랜치에 포함됐는지 확인한다. 호환성을 깨는 변경은 major, 호환되는 기능 추가는 minor, 수정은 patch로 정하고 가장 큰 변경에 맞춰 `preview`를 실행한다. 실행 요약의 다음 버전과 작업 로그의 직전 태그 이후 커밋을 병합된 PR과 대조한다. 다음 버전의 태그가 이미 있으면 미리보기와 준비를 중단한다. 후보 브랜치가 없으면 미리보기만 `main` 기준으로 가능하다.
+최신 `main`이 후보 브랜치에 포함됐는지 확인한다. `main`에 바로 반영한 변경이 있으면 `release/next`에 먼저 합친다. 호환성을 깨는 변경은 major, 호환되는 기능 추가는 minor, 수정은 patch로 정하고 가장 큰 변경에 맞춰 `preview`를 실행한다. 실행 요약의 다음 버전과 작업 로그의 직전 태그 이후 커밋을 병합된 PR과 대조한다. 다음 버전의 태그가 이미 있으면 미리보기와 준비를 중단한다. 후보 브랜치가 없으면 미리보기만 `main` 기준으로 가능하다.
 
 변경 이력의 해당 항목을 이번 버전으로 정리하고 `docs/releases/vX.Y.Z.md`를 작성해 PR로 `release/next`에 포함한다.
 

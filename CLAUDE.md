@@ -4,7 +4,8 @@
 
 ## 변경 범위에 맞는 근거
 
-- 작업은 최신 `main`에서 만든 공유 브랜치 `release/next` 기반의 [전용 worktree](CONTRIBUTING.md)에서 진행한다. 기존 작업용 worktree가 있으면 재사용한다. 문서도 작업 브랜치와 PR을 거친다. `main`에 직접 commit·push·merge하지 않는다.
+- 작업은 [전용 worktree](CONTRIBUTING.md)에서 진행한다. 기존 작업용 worktree가 있으면 재사용한다. 기능이 바뀌는 변경은 최신 `main`에서 만든 공유 브랜치 `release/next`에서 분기한다.
+- **기능이 바뀌지 않는 변경은 프로젝트 버전을 올리지 않고 `main`에 바로 반영한다.** 문서, 테스트, CI, 개발 도구와 환경, 저장소 지침처럼 설치한 프로그램의 동작과 배포 의존성에 영향이 없는 작업이 해당한다. 최신 `main`에서 분기해 PR 없이 직접 push하거나, `main` 대상 PR을 만들어 CI와 리뷰를 확인하고 병합한다. 보호 규칙이 직접 push를 거부하면 PR로 반영한다. 기능 변경이 섞였거나 영향이 분명하지 않으면 `release/next`를 거친다.
 - 제품 범위·원본 보호는 [제품 정책](docs/product/concept.md), 매칭·렌더·성능은 [아키텍처](docs/design/architecture.md), 회귀 검증과 대역은 [테스트 전략](docs/development/testing.md)에서 관련 부분을 확인한다.
 - 기존 작업을 이을 때는 [인수인계](docs/project/handoff.md), 설치·운영은 [운영 가이드](docs/operations/guide.md), JSON 변경은 [리포트 계약](docs/reference/report-schema.md), 개인정보·취약점은 [보안 정책](SECURITY.md)을 확인한다.
 
@@ -24,7 +25,7 @@
 - `analyze`의 처리 모드 추천은 안내만 제공한다. 추천이 process 모드, 종료 코드, 렌더 허용 여부를 자동으로 바꾸면 안 된다.
 - 분석 `--report`의 재사용 입력은 경로·size·mtime을 검증하며, 불일치 시 조용히 재분석하지 않고 실패한다.
 - `REPORT_VERSION`이나 JSON 필드 계약을 변경하면 버전별 JSON Schema와 실제 payload 검증 테스트를 함께 갱신한다.
-- 개별 작업 PR의 대상은 `release/next`다. 프로젝트 버전과 태그를 유지하고 사용자 변경은 [변경 이력](docs/project/changelog.md)의 Unreleased에 기록한다.
+- 기능이 바뀌는 개별 작업 PR의 대상은 `release/next`다. 프로젝트 버전과 태그를 유지하고 사용자 변경은 [변경 이력](docs/project/changelog.md)의 Unreleased에 기록한다.
 - [릴리스 절차](docs/operations/releasing.md)에 따라 `main`에서 Release를 수동 실행한다. `preview`로 변경 범위를 확인하고 한국어 노트 `docs/releases/vX.Y.Z.md`를 준비한 뒤 `prepare`로 `pyproject.toml`, `recordersync.__version__`, `uv.lock`의 프로젝트 버전을 한 번만 함께 올린다.
 - `release/next` → `main` 릴리스 PR 병합 후 해당 `main` 커밋의 CI 성공과 게시 승인을 확인하고 `publish`로 그 커밋에만 `vX.Y.Z` 태그와 GitHub Release를 만든다. 게시 확인까지 브랜치를 보존하고 기존 태그는 옮기지 않는다.
 - 원본/외부 오디오 볼륨은 각각 0.0–1.0이다. mix 기본값은 카메라 1.0, 외부 `10^(-12/20)`, 외부 HP80이며 사용자가 두 볼륨과 HPF를 덮어쓸 수 있다. fallback은 양쪽 1.0이고 replace에서는 카메라 볼륨을 적용하지 않는다.
