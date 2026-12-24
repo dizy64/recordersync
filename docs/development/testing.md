@@ -4,7 +4,7 @@
 
 RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg·ffprobe·파일 시스템·네트워크는 도메인 정책과 분리하고 목/스텁으로 대체한다. 별도의 E2E는 공개 가능한 합성 미디어를 임시 디렉터리에 만들고 실제 CLI와 FFmpeg 경계만 확인한다.
 
-현재 테스트 개수와 커버리지는 `bash scripts/check.sh` 및 GitHub Actions 결과를 정본으로 사용한다. 새 변경은 커버리지를 85% 아래로 떨어뜨리지 않고, 변경된 비즈니스 분기의 정상·경계·오류를 직접 검증해야 한다.
+현재 테스트 개수와 커버리지는 `bash scripts/check.sh` 및 GitHub Actions 결과를 정본으로 사용한다. 단위 테스트 커버리지가 `pyproject.toml`의 하한 85%보다 낮으면 두 검사 모두 실패한다. 새 변경은 변경된 비즈니스 분기의 정상·경계·오류를 직접 검증해야 한다.
 
 ## 현재 테스트 지도
 
@@ -157,11 +157,11 @@ uv run pytest tests/unit/test_matching.py -q
 # 전체 회귀
 uv run pytest tests/unit -q
 
-# 실제 CLI/FFmpeg 합성 회귀(coverage 계측 제외)
+# 실제 CLI/FFmpeg 합성 회귀(병렬 실행)
 bash scripts/test-e2e.sh
 
 # 커버리지 상세
-uv run pytest tests/unit --cov=recordersync --cov-report=term-missing
+uv run pytest tests/unit --cov --cov-report=term-missing
 ```
 
 ## 성능 테스트
@@ -186,6 +186,8 @@ CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 �
 ## 합성 FFmpeg E2E
 
 실제 파일을 저장소에 넣지 않는다. `mktemp -d` 아래에서 고정 seed의 합성 noise를 만들고 분할 레코더·카메라 영상을 구성한다. 부분 폴백 fixture는 22초 영상 안에 서로 떨어진 6초 레코더 구간 두 개와 무관한 카메라음 구간을 배치한다.
+
+VideoToolbox가 없는 CI에서는 재인코딩이 libx265로 실행된다. 재생 시각만 확인하는 `test_camera_audio_offset.py`는 `FAST_CLI`로 libx265 preset만 `ultrafast`로 바꾸고, 나머지 E2E는 배포 명령을 그대로 실행한다. `ultrafast`는 화소값에 오차를 만들므로 색·밝기를 재는 검증에는 쓰지 않는다.
 
 `bash scripts/test-e2e.sh`가 다음을 자동 검증한다.
 

@@ -87,7 +87,7 @@ bash scripts/test-e2e.sh
 git diff --check
 ```
 
-`bash scripts/format.sh`는 Ruff 위반을 안전하게 자동 수정하고 포맷합니다. 최초 clone 뒤 `bash scripts/install-hooks.sh`를 실행하면 pre-commit에 lint/type/unit/audit 검사를, pre-push에 단위 테스트를 연결합니다. E2E는 실행 시간이 길고 FFmpeg가 필요하므로 명시적 스크립트와 CI에서 수행합니다.
+`bash scripts/format.sh`는 Ruff 위반을 안전하게 자동 수정하고 포맷합니다. 최초 clone 뒤 `bash scripts/install-hooks.sh`를 실행하면 pre-commit에 lint/문서 링크/type/unit/audit 검사를, pre-push에 단위 테스트를 연결합니다. E2E는 실행 시간이 길고 FFmpeg가 필요하므로 명시적 스크립트와 CI에서 수행합니다.
 
 `scripts/check.sh`와 CI는 `scripts/check_markdown_links.py`도 실행합니다. 이 검사는 외부 URL에 네트워크 요청을 보내지 않고 저장소 내부 파일 경로와 저장소 이탈만 확인합니다. 문서 내부 anchor의 GitHub slug 유효성은 검사 범위가 아닙니다.
 
