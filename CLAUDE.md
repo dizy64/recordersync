@@ -5,7 +5,7 @@
 ## 변경 범위에 맞는 근거
 
 - 작업은 [전용 worktree](CONTRIBUTING.md)에서 진행한다. 기존 작업용 worktree가 있으면 재사용한다. 기능이 바뀌는 변경은 최신 `main`에서 만든 공유 브랜치 `release/next`에서 분기한다.
-- **기능이 바뀌지 않는 변경은 프로젝트 버전을 올리지 않고 `main`에 바로 반영한다.** 문서, 테스트, CI, 개발 도구와 환경, 저장소 지침처럼 설치한 프로그램의 동작과 배포 의존성에 영향이 없는 작업이 해당한다. 최신 `main`에서 분기해 PR 없이 직접 push하거나, `main` 대상 PR을 만들어 CI와 리뷰를 확인하고 병합한다. 보호 규칙이 직접 push를 거부하면 PR로 반영한다. 기능 변경이 섞였거나 영향이 분명하지 않으면 `release/next`를 거친다.
+- **기능이 바뀌지 않는 변경은 프로젝트 버전을 올리지 않고 PR로 `main`에 바로 반영한다.** 문서, 테스트, CI, 개발 도구와 환경, 저장소 지침처럼 설치한 프로그램의 동작과 배포 의존성에 영향이 없는 작업이 해당한다. 최신 `main`에서 분기해 `main` 대상 PR을 만들고 CI와 리뷰를 확인해 병합한다. 보호 규칙이 관리자에게도 적용되므로 `main`에 직접 push할 수 없다. 기능 변경이 섞였거나 영향이 분명하지 않으면 `release/next`를 거친다.
 - 제품 범위·원본 보호는 [제품 정책](docs/product/concept.md), 매칭·렌더·성능은 [아키텍처](docs/design/architecture.md), 회귀 검증과 대역은 [테스트 전략](docs/development/testing.md)에서 관련 부분을 확인한다.
 - 기존 작업을 이을 때는 [인수인계](docs/project/handoff.md), 설치·운영은 [운영 가이드](docs/operations/guide.md), JSON 변경은 [리포트 계약](docs/reference/report-schema.md), 개인정보·취약점은 [보안 정책](SECURITY.md)을 확인한다.
 

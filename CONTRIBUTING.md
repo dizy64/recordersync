@@ -26,7 +26,7 @@ git worktree add -b feat/short-name \
 cd ../.worktrees/recordersync/short-name
 ```
 
-승인된 범위에서 브랜치를 push하고 최신 대상 브랜치 기준 필수 CI와 자동 리뷰, 미해결 대화가 없음을 확인한 뒤 GitHub에서 병합한다. 기능이 바뀌지 않는 변경은 변경에 맞는 검사를 통과한 뒤 PR 없이 `main`에 직접 push해도 된다. 보호 규칙이 거부하면 PR로 반영한다. push한 뒤에는 `main` CI 결과를 확인한다.
+승인된 범위에서 브랜치를 push하고 최신 대상 브랜치 기준 필수 CI와 자동 리뷰, 미해결 대화가 없음을 확인한 뒤 GitHub에서 병합한다. 기능이 바뀌지 않는 변경도 `main` 대상 PR로 반영하며, 보호 규칙이 관리자에게도 적용되어 `main`에 직접 push할 수 없다. 병합한 뒤에는 `main` CI 결과를 확인한다.
 
 ```bash
 git push -u origin feat/short-name
