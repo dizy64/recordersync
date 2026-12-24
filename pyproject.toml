@@ -32,14 +32,13 @@ dev = [
     "pip-audit>=2.10",
     "pytest>=9.0",
     "pytest-cov>=7.0",
-    "radon>=6.0",
+    "pytest-xdist>=3.9",
     "ruff>=0.14",
     "types-jsonschema>=4.26,<5",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=recordersync --cov-report=term-missing"
 markers = ["e2e: 실제 FFmpeg와 CLI를 사용하는 합성 미디어 통합 테스트"]
 
 [tool.mypy]
@@ -57,8 +56,18 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP", "S", "B", "A", "C4", "SIM", "PTH", "RUF"]
+select = ["E", "F", "I", "N", "W", "UP", "S", "B", "A", "C4", "C90", "SIM", "PTH", "RUF"]
 ignore = ["S603", "S607"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["N802", "S101", "S108"]
+
+[tool.coverage.run]
+source = ["recordersync"]
+
+[tool.coverage.report]
+fail_under = 85
+skip_covered = true

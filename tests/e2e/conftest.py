@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,8 @@ from typing import Any
 import pytest
 
 FFMPEG_TIMEOUT_SECONDS = 60
+# 재생 시각처럼 압축 품질과 무관한 검증에만 쓴다. 화소값을 재는 검증은 배포 preset으로 실행한다.
+FAST_CLI = (sys.executable, str(Path(__file__).with_name("fast_cli.py")))
 
 
 @dataclass(frozen=True, slots=True)

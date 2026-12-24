@@ -16,7 +16,7 @@ import pytest
 
 from recordersync.api import discover_sessions, match_videos
 
-from .conftest import probe_media, probe_video_timestamps, run_command
+from .conftest import FAST_CLI, probe_media, probe_video_timestamps, run_command
 
 pytestmark = pytest.mark.e2e
 
@@ -380,9 +380,7 @@ def _process(video_dir: Path, audio_dir: Path, output_dir: Path, mode: str, vide
     volume = ["--external-audio-volume", "1"] if mode == "mix" else []
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "recordersync",
+            *FAST_CLI,
             "process",
             str(video_dir),
             "--audio-dir",
