@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy import fft
 from scipy.signal import correlate
 
 from recordersync.models import AudioMatch, AudioMatchSegment, MatchStatus
@@ -20,6 +24,14 @@ _MAX_CLOCK_DRIFT_RATIO_DELTA = 0.01
 _MIN_REFINEMENT_CORRELATION = 0.5
 _MIN_REFINEMENT_PEAK_MARGIN = 0.02
 _MIDPOINT_ALIGNMENT_TOLERANCE_SECONDS = 0.15
+_MIN_REFERENCE_ENERGY = 1e-8
+_MIN_CORRELATION_DENOMINATOR = 1e-8
+# 저장해 둔 spectrum의 블록 길이 상한. 블록의 1/4(50ms 간격에서 약 6분 50초)보다 긴 영상은 저장한 값을 쓰지 않는다.
+_MAX_BLOCK_FRAMES = 32_768
+# FFT 길이가 다른 두 상관의 반올림 차이는 이 계수 * eps * 두 신호의 L2 norm보다 작다. 실측 최댓값은 4 미만이다.
+_FFT_ERROR_FACTOR = 16
+# 블록 검색의 스레드 수. 6개나 8개로 늘려도 CPU 시간만 늘고 시간은 거의 줄지 않는다.
+_SEARCH_WORKERS = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,15 +173,31 @@ def build_multiband_features(
     return _normalize_bands(output)
 
 
+def _centered_reference(reference: FloatArray) -> tuple[NDArray[np.float64], float]:
+    centered = reference.astype(np.float64)
+    centered -= centered.mean()
+    return centered, float(np.dot(centered, centered))
+
+
+def _local_energy(
+    prefix_sum: NDArray[np.float64],
+    prefix_square: NDArray[np.float64],
+    window_frames: int,
+) -> NDArray[np.float64]:
+    """누적합의 마지막 축에서 모든 창의 분산 합을 구한다."""
+
+    local_sum = prefix_sum[..., window_frames:] - prefix_sum[..., :-window_frames]
+    local_square = prefix_square[..., window_frames:] - prefix_square[..., :-window_frames]
+    return np.maximum(0.0, local_square - np.square(local_sum) / window_frames)
+
+
 def _correlation_curve(session: FloatArray, video: FloatArray) -> FloatArray:
     _, video_frames = video.shape
     combined = np.zeros(session.shape[1] - video_frames + 1, dtype=np.float64)
     active_bands = 0
     for band_index in range(video.shape[0]):
-        reference = video[band_index].astype(np.float64)
-        reference -= reference.mean()
-        reference_energy = float(np.dot(reference, reference))
-        if reference_energy <= 1e-8:
+        reference, reference_energy = _centered_reference(video[band_index])
+        if reference_energy <= _MIN_REFERENCE_ENERGY:
             continue
 
         signal = session[band_index].astype(np.float64)
@@ -181,15 +209,9 @@ def _correlation_curve(session: FloatArray, video: FloatArray) -> FloatArray:
         )
         prefix_sum = np.concatenate(([0.0], np.cumsum(signal)))
         prefix_square = np.concatenate(([0.0], np.cumsum(np.square(signal))))
-        local_sum = prefix_sum[video_frames:] - prefix_sum[:-video_frames]
-        local_square = prefix_square[video_frames:] - prefix_square[:-video_frames]
-        local_energy = np.maximum(
-            0.0,
-            local_square - np.square(local_sum) / video_frames,
-        )
-        denominator = np.sqrt(reference_energy * local_energy)
+        denominator = np.sqrt(reference_energy * _local_energy(prefix_sum, prefix_square, video_frames))
         band_curve = np.zeros_like(numerator)
-        np.divide(numerator, denominator, out=band_curve, where=denominator > 1e-8)
+        np.divide(numerator, denominator, out=band_curve, where=denominator > _MIN_CORRELATION_DENOMINATOR)
         combined += np.clip(band_curve, -1.0, 1.0)
         active_bands += 1
     if active_bands == 0:
@@ -198,36 +220,123 @@ def _correlation_curve(session: FloatArray, video: FloatArray) -> FloatArray:
     return combined.astype(np.float32)
 
 
-def _top_candidates(
-    timeline: FeatureTimeline,
-    video_features: FloatArray,
-    exclusion_seconds: float,
-) -> list[_Candidate]:
-    if timeline.features.shape[0] != video_features.shape[0]:
-        raise ValueError("session and video feature band counts differ")
-    if timeline.features.shape[1] < video_features.shape[1]:
-        return []
+def _top_peaks(curve: FloatArray, exclusion_frames: int) -> list[tuple[int, float]]:
+    """최고 peak와, 그 주변을 제외한 차순위 peak의 위치와 값."""
 
-    curve = _correlation_curve(timeline.features, video_features)
     best_index = int(np.argmax(curve))
-    candidates = [_Candidate(timeline.session_id, best_index, float(curve[best_index]), timeline.hop_seconds)]
+    peaks = [(best_index, float(curve[best_index]))]
 
-    exclusion_frames = max(1, round(exclusion_seconds / timeline.hop_seconds))
     masked = curve.copy()
     left = max(0, best_index - exclusion_frames)
     right = min(masked.size, best_index + exclusion_frames + 1)
     masked[left:right] = -np.inf
     if np.isfinite(masked).any():
         second_index = int(np.argmax(masked))
-        candidates.append(
-            _Candidate(
-                timeline.session_id,
-                second_index,
-                float(masked[second_index]),
-                timeline.hop_seconds,
-            )
+        peaks.append((second_index, float(masked[second_index])))
+    return peaks
+
+
+class _SessionIndex:
+    """한 세션을 여러 기준 특징으로 검색한다. 세션의 블록 spectrum과 누적합은 처음 한 번만 계산해 다시 쓴다.
+
+    저장하는 값은 6대역에서 세션 프레임마다 약 160바이트다(24시간에 약 276MB).
+    """
+
+    def __init__(self, timeline: FeatureTimeline) -> None:
+        self.timeline = timeline
+        # 세션보다 긴 블록은 검색이 한 번뿐일 때 세션 전체를 FFT하는 것보다 느리다.
+        frames = max(1, timeline.features.shape[1])
+        self._block_frames = min(_MAX_BLOCK_FRAMES, 1 << (frames.bit_length() - 1))
+        self._step_frames = self._block_frames - self._block_frames // 4
+
+    @cached_property
+    def _prefix_sums(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        bands, frames = self.timeline.features.shape
+        prefix_sum = np.zeros((bands, frames + 1))
+        prefix_square = np.zeros((bands, frames + 1))
+        for band_index in range(bands):
+            signal = self.timeline.features[band_index].astype(np.float64)
+            np.cumsum(signal, out=prefix_sum[band_index, 1:])
+            np.cumsum(np.square(signal), out=prefix_square[band_index, 1:])
+        return prefix_sum, prefix_square
+
+    @cached_property
+    def _block_spectra(self) -> NDArray[np.complex128]:
+        bands, frames = self.timeline.features.shape
+        block_starts = range(0, frames, self._step_frames)
+        spectra = np.empty((len(block_starts), bands, self._block_frames // 2 + 1), dtype=np.complex128)
+        for block_index, start in enumerate(block_starts):
+            block = self.timeline.features[:, start : start + self._block_frames].astype(np.float64)
+            spectra[block_index] = fft.rfft(block, self._block_frames, axis=1)
+        return spectra
+
+    def top_peaks(self, reference: FloatArray, exclusion_frames: int) -> list[tuple[int, float]]:
+        """`_correlation_curve()`로 세션 전체를 검색했을 때와 같은 peak를 반환한다."""
+
+        if reference.shape[1] <= self._block_frames // 4:
+            lowest, highest = self._correlation_bounds(reference)
+            peaks = _top_peaks(lowest, exclusion_frames)
+            # 하한과 상한의 peak가 같으면 그 사이에 있는 `_correlation_curve()`의 peak도 같다.
+            if peaks == _top_peaks(highest, exclusion_frames):
+                return peaks
+        return _top_peaks(_correlation_curve(self.timeline.features, reference), exclusion_frames)
+
+    def _correlation_bounds(self, reference: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """저장한 spectrum으로 NCC를 구해, `_correlation_curve()`의 값이 들어가는 하한과 상한을 반환한다.
+
+        FFT 길이가 달라 분자의 끝자리 반올림이 다르고, 거의 무음인 구간에서는 작은 분모가 그 차이를 키운다.
+        """
+
+        reference_frames = reference.shape[1]
+        curve_frames = self.timeline.features.shape[1] - reference_frames + 1
+        bands = [_centered_reference(band) for band in reference]
+        reference_energy = np.array([[0.0 if energy <= _MIN_REFERENCE_ENERGY else energy] for _, energy in bands])
+        active_bands = max(1, np.count_nonzero(reference_energy))
+        reference_spectra = np.conj(fft.rfft([centered for centered, _ in bands], self._block_frames, axis=1))
+        block_spectra = self._block_spectra
+        prefix_sum, prefix_square = self._prefix_sums
+        numerator_error = (
+            _FFT_ERROR_FACTOR * np.finfo(np.float64).eps * np.sqrt(reference_energy * prefix_square[:, -1:])
         )
-    return candidates
+        lowest = np.empty(curve_frames, dtype=np.float32)
+        highest = np.empty(curve_frames, dtype=np.float32)
+
+        def search_block(start: int) -> None:
+            stop = min(curve_frames, start + self._step_frames)
+            product = block_spectra[start // self._step_frames] * reference_spectra
+            numerator = fft.irfft(product, self._block_frames, axis=1)[:, : stop - start]
+            covered = slice(start, stop + reference_frames)
+            local_energy = _local_energy(prefix_sum[:, covered], prefix_square[:, covered], reference_frames)
+            denominator = np.sqrt(reference_energy * local_energy)
+            is_valid = denominator > _MIN_CORRELATION_DENOMINATOR
+            curve = np.divide(numerator, denominator, out=np.zeros_like(denominator), where=is_valid)
+            error = np.divide(numerator_error, denominator, out=np.zeros_like(denominator), where=is_valid)
+            combined = np.clip(curve, -1.0, 1.0).sum(axis=0) / active_bands
+            combined_error = error.sum(axis=0) / active_bands
+            lowest[start:stop] = combined - combined_error
+            highest[start:stop] = combined + combined_error
+
+        with ThreadPoolExecutor(_SEARCH_WORKERS) as executor:
+            list(executor.map(search_block, range(0, curve_frames, self._step_frames)))
+        return lowest, highest
+
+
+def _top_candidates(
+    session: _SessionIndex,
+    video_features: FloatArray,
+    exclusion_seconds: float,
+) -> list[_Candidate]:
+    timeline = session.timeline
+    if timeline.features.shape[0] != video_features.shape[0]:
+        raise ValueError("session and video feature band counts differ")
+    if timeline.features.shape[1] < video_features.shape[1]:
+        return []
+
+    exclusion_frames = max(1, round(exclusion_seconds / timeline.hop_seconds))
+    return [
+        _Candidate(timeline.session_id, frame_index, correlation, timeline.hop_seconds)
+        for frame_index, correlation in session.top_peaks(video_features, exclusion_frames)
+    ]
 
 
 def _find_local_alignment(
@@ -350,14 +459,14 @@ def refine_feature_alignment(
 
 def _score_reference(
     reference_features: FloatArray,
-    sessions: list[FeatureTimeline],
+    sessions: list[_SessionIndex],
     options: MatchOptions,
 ) -> _ReferenceScore:
     candidates: list[_Candidate] = []
-    for timeline in sessions:
+    for session in sessions:
         candidates.extend(
             _top_candidates(
-                timeline,
+                session,
                 reference_features,
                 options.exclusion_seconds,
             )
@@ -481,7 +590,7 @@ def _global_window_match(
     *,
     video_start_frame: int,
     video_end_frame: int,
-    sessions: list[FeatureTimeline],
+    sessions: list[_SessionIndex],
     options: MatchOptions,
 ) -> _WindowMatch | None:
     score = _score_reference(reference_features, sessions, options)
@@ -567,7 +676,7 @@ def _segment_from_group(
 def _find_partial_segments(
     video_features: FloatArray,
     duration_seconds: float,
-    sessions: list[FeatureTimeline],
+    sessions: list[_SessionIndex],
     options: MatchOptions,
     *,
     full_score: _ReferenceScore,
@@ -576,10 +685,10 @@ def _find_partial_segments(
 ) -> tuple[AudioMatchSegment, ...]:
     if not sessions:
         return ()
-    hop_seconds = sessions[0].hop_seconds
-    if any(abs(timeline.hop_seconds - hop_seconds) > 1e-9 for timeline in sessions):
+    hop_seconds = sessions[0].timeline.hop_seconds
+    if any(abs(session.timeline.hop_seconds - hop_seconds) > 1e-9 for session in sessions):
         raise ValueError("all session feature timelines must use the same hop_seconds")
-    timelines = {timeline.session_id: timeline for timeline in sessions}
+    timelines = {session.timeline.session_id: session.timeline for session in sessions}
     anchor_timeline = (
         timelines.get(full_score.best.session_id)
         if full_score.best is not None and full_start_frame is not None
@@ -657,27 +766,26 @@ def _failed_match(video_path: Path, duration_seconds: float, score: _ReferenceSc
     )
 
 
-def match_video_features(
+def _match_video(
     video_path: Path,
     duration_seconds: float,
     video_features: FloatArray,
-    sessions: list[FeatureTimeline],
-    options: MatchOptions | None = None,
+    sessions: list[_SessionIndex],
+    options: MatchOptions,
 ) -> AudioMatch:
-    """전체 또는 승인된 부분 구간을 세션에서 찾아 보수적으로 반환한다."""
-
-    resolved_options = options or MatchOptions()
     if duration_seconds <= 0:
         raise ValueError("duration_seconds must be > 0")
     if video_features.ndim != 2:
         raise ValueError("video_features must be a 2-D band x frame array")
 
-    full_score = _score_reference(video_features, sessions, resolved_options)
+    full_score = _score_reference(video_features, sessions, options)
     full_start: int | None = None
     full_tempo_ratio = 1.0
     full_match: AudioMatch | None = None
     if full_score.status is MatchStatus.MATCHED and full_score.best is not None:
-        best_timeline = next(timeline for timeline in sessions if timeline.session_id == full_score.best.session_id)
+        best_timeline = next(
+            session.timeline for session in sessions if session.timeline.session_id == full_score.best.session_id
+        )
         full_start, full_tempo_ratio = refine_feature_alignment(
             best_timeline.features,
             video_features,
@@ -709,14 +817,14 @@ def match_video_features(
 
     if full_match is not None:
         return full_match
-    if not resolved_options.enable_partial:
+    if not options.enable_partial:
         return _failed_match(video_path, duration_seconds, full_score)
 
     segments = _find_partial_segments(
         video_features,
         duration_seconds,
         sessions,
-        resolved_options,
+        options,
         full_score=full_score,
         full_start_frame=full_start,
         full_tempo_ratio=full_tempo_ratio,
@@ -748,3 +856,28 @@ def match_video_features(
         ),
         segments=segments,
     )
+
+
+class SessionMatcher:
+    """같은 녹음 세션에 여러 영상을 매칭한다. 세션 쪽 계산을 저장해 다시 쓰므로 그동안 세션 특징을 바꾸면 안 된다."""
+
+    def __init__(self, sessions: Sequence[FeatureTimeline], options: MatchOptions | None = None) -> None:
+        self._sessions = [_SessionIndex(timeline) for timeline in sessions]
+        self._options = options or MatchOptions()
+
+    def match(self, video_path: Path, duration_seconds: float, video_features: FloatArray) -> AudioMatch:
+        """전체 또는 승인된 부분 구간을 세션에서 찾아 보수적으로 반환한다."""
+
+        return _match_video(video_path, duration_seconds, video_features, self._sessions, self._options)
+
+
+def match_video_features(
+    video_path: Path,
+    duration_seconds: float,
+    video_features: FloatArray,
+    sessions: list[FeatureTimeline],
+    options: MatchOptions | None = None,
+) -> AudioMatch:
+    """영상 하나를 매칭한다. 같은 세션에 여러 영상을 매칭할 때는 `SessionMatcher`가 빠르다."""
+
+    return SessionMatcher(sessions, options).match(video_path, duration_seconds, video_features)

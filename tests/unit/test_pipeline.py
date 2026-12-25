@@ -6,7 +6,7 @@ import os
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pytest
@@ -145,6 +145,31 @@ def test_파이프라인_분석은_세션을_찾고_영상과_매칭한다(tmp_p
         call("match", 0, 1, ""),
         call("match", 1, 1, "clip.mov"),
     ]
+
+
+def test_파이프라인_분석은_여러_영상에_세션_계산을_한_번만_한다(tmp_path: Path) -> None:
+    audio_dir = tmp_path / "audio"
+    video_dir = tmp_path / "video"
+    audio_dir.mkdir()
+    video_dir.mkdir()
+    (audio_dir / "REC_001.wav").touch()
+    for index in range(3):
+        (video_dir / f"clip-{index}.mov").touch()
+    video_features, session_features = _features()
+    tools = MagicMock(spec=FFmpegTools)
+    tools.probe_audio.return_value = AudioChunk(audio_dir / "REC_001.wav", 35, 48_000, 2, "pcm_f32le", None)
+    tools.build_session_timeline.return_value = FeatureTimeline("session-001", session_features, 0.05)
+    tools.probe_video.side_effect = lambda path: VideoInfo(path, 5, 3840, 2160, True, "bt709")
+    tools.extract_features.return_value = video_features
+
+    with patch.object(np, "cumsum", wraps=np.cumsum) as cumsum:
+        bundle = RecorderSyncPipeline(tools=tools).analyze(
+            video_dir, audio_dir, match_options=MatchOptions(min_confidence=0.7)
+        )
+
+    assert [match.status for match in bundle.matches] == [MatchStatus.MATCHED] * 3
+    session_length_calls = [args for args, _ in cumsum.call_args_list if args[0].size == session_features.shape[1]]
+    assert len(session_length_calls) == 2 * session_features.shape[0]
 
 
 def test_오디오_폴더를_생략한_분석은_같은_폴더의_AppleDouble_파일을_probe하지_않는다(tmp_path: Path) -> None:

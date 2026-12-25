@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from recordersync.matching import FeatureTimeline, MatchOptions, match_video_features
+from recordersync.matching import FeatureTimeline, MatchOptions, SessionMatcher
 from recordersync.models import MatchStatus
 
 
@@ -44,7 +44,7 @@ def main() -> int:
     rng = np.random.default_rng(20260717)
     session_features = rng.normal(size=(6, frame_count)).astype(np.float32)
     timeline = FeatureTimeline("session-001", session_features, hop_seconds)
-    options = MatchOptions(min_confidence=0.7, enable_partial=args.partial)
+    matcher = SessionMatcher([timeline], MatchOptions(min_confidence=0.7, enable_partial=args.partial))
     timings: list[float] = []
 
     started = time.perf_counter()
@@ -66,13 +66,7 @@ def main() -> int:
             start = (index * (frame_count - clip_frames)) // args.videos
             video_features = session_features[:, start : start + clip_frames].copy()
         match_started = time.perf_counter()
-        result = match_video_features(
-            Path(f"clip-{index:04d}.mov"),
-            args.clip_seconds,
-            video_features,
-            [timeline],
-            options,
-        )
+        result = matcher.match(Path(f"clip-{index:04d}.mov"), args.clip_seconds, video_features)
         timings.append(time.perf_counter() - match_started)
         if result.external_start_seconds is None or (args.partial and result.status is not MatchStatus.PARTIAL):
             raise RuntimeError(f"Synthetic clip {index} did not match")
