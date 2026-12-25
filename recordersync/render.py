@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import subprocess
@@ -96,6 +97,10 @@ ENCODE_VIDEO_PROCESSING = VideoProcessingDecision(
 
 _MIX_AUDIO_FILTER = "[camera][external]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"
 
+# 녹음은 필요한 위치보다 이만큼 이상 앞에서 탐색해 읽고 필터에서 버린다. MP3·AAC는 탐색 직후 첫 프레임에 앞
+# 프레임의 정보가 없고, HE-AAC는 고역·stereo 정보가 다음 헤더부터 돌아온다. 합성 HE-AAC v2에서 2초가 필요했다.
+_SEEK_PREROLL_SECONDS = 3.0
+
 
 @dataclass(frozen=True, slots=True)
 class RenderSegment:
@@ -141,6 +146,27 @@ class _ExternalPlacement:
     @property
     def output_end_seconds(self) -> float:
         return self.output_start_seconds + self.duration_seconds
+
+    @property
+    def _decode_start_seconds(self) -> int:
+        # FFmpeg 9.0 이하의 concat demuxer는 샘플 시각과 마이크로초 사이의 반올림 오차가 생기는 위치로 탐색하지
+        # 못하고 처음부터 디코딩한다. 정수 초는 모든 sample rate에서 오차가 없다.
+        return max(0, math.floor(self.seek_seconds - _SEEK_PREROLL_SECONDS))
+
+    def input_arguments(self, manifest_path: Path) -> list[str]:
+        """예열 위치부터 녹음을 읽는 입력 인자. 읽은 입력에는 preroll_filter를 가장 먼저 적용한다."""
+
+        start = self._decode_start_seconds
+        # concat 입력의 `-ss 0`은 MP3 첫 프레임을 버리고 -xerror 분석을 실패시키므로 맨 앞은 탐색하지 않는다.
+        seek = ["-ss", str(start)] if start > 0 else []
+        return [*seek, "-f", "concat", "-safe", "0", "-i", str(manifest_path)]
+
+    @property
+    def preroll_filter(self) -> str:
+        preroll_seconds = self.seek_seconds - self._decode_start_seconds
+        if preroll_seconds <= 0:
+            return ""
+        return f"atrim=start={format_ffmpeg_number(preroll_seconds)},asetpts=PTS-STARTPTS,"
 
 
 def _place_external(segment: RenderSegment, audio_start_seconds: float) -> _ExternalPlacement:
@@ -291,9 +317,16 @@ def _escape_concat_path(path: Path) -> str:
 
 
 def build_concat_manifest(session: RecordingSession) -> str:
-    """FFmpeg concat demuxer용 안전한 파일 목록 문자열."""
+    """FFmpeg concat demuxer용 안전한 파일 목록 문자열.
 
-    return "\n".join(f"file '{_escape_concat_path(chunk.path.resolve())}'" for chunk in session.chunks) + "\n"
+    조각 길이가 하나라도 없으면 concat demuxer가 탐색을 거부해 `-ss`가 녹음을 처음부터 디코딩한다. 특징 타임라인과
+    같은 길이를 적어 매칭 위치와 읽는 위치도 일치시킨다.
+    """
+
+    return "".join(
+        f"file '{_escape_concat_path(chunk.path.resolve())}'\nduration {chunk.duration_seconds:.6f}\n"
+        for chunk in session.chunks
+    )
 
 
 def validate_output_affix(value: str) -> str:
@@ -671,7 +704,7 @@ class FFmpegCommandBuilder:
                 include_component_volume=True,
                 lead_silence_seconds=placements[0].lead_silence_seconds,
             )
-            filters.append(f"[1:a:0]{external_chain}[external]")
+            filters.append(f"[1:a:0]{placements[0].preroll_filter}{external_chain}[external]")
             audio_label = "[external]"
             if plan.mode is RenderMode.MIX:
                 filters.extend(
@@ -701,18 +734,7 @@ class FFmpegCommandBuilder:
         ]
         input_placements = placements if plan.mode is RenderMode.FALLBACK else placements[:1]
         for placement in input_placements:
-            command.extend(
-                [
-                    "-ss",
-                    format_ffmpeg_number(placement.seek_seconds),
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(self._manifest_path(manifest_paths, placement.segment.session.id)),
-                ]
-            )
+            command.extend(placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)))
         command.extend(
             [
                 "-filter_complex",
@@ -784,25 +806,14 @@ class FFmpegCommandBuilder:
         ]
         if plan.mode is RenderMode.MIX:
             command.extend(("-i", str(plan.video.path)))
-        command.extend(
-            [
-                "-ss",
-                format_ffmpeg_number(placement.seek_seconds),
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(self._manifest_path(manifest_paths, placement.segment.session.id)),
-            ]
-        )
+        command.extend(placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)))
         external_input = 1 if plan.mode is RenderMode.MIX else 0
         external_chain = self._external_audio_chain(
             plan,
             include_component_volume=plan.mode is RenderMode.MIX,
             lead_silence_seconds=placement.lead_silence_seconds,
         )
-        analysis_filters = [f"[{external_input}:a:0]{external_chain}[external]"]
+        analysis_filters = [f"[{external_input}:a:0]{placement.preroll_filter}{external_chain}[external]"]
         measured_input = "[external]"
         if plan.mode is RenderMode.MIX:
             analysis_filters.extend(
@@ -904,7 +915,8 @@ class FFmpegCommandBuilder:
                 f"{delay_filter(placement.lead_silence_seconds)}," if placement.lead_silence_seconds > 0 else ""
             )
             filters.append(
-                f"[{segment_index}:a:0]volume={format_ffmpeg_number(plan.external_audio_volume)},"
+                f"[{segment_index}:a:0]{placement.preroll_filter}"
+                f"volume={format_ffmpeg_number(plan.external_audio_volume)},"
                 "aresample=48000,aformat=channel_layouts=stereo,"
                 f"atempo={format_ffmpeg_number(placement.segment.tempo_ratio)},"
                 f"{lead_filter}"
