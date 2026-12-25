@@ -30,7 +30,7 @@ _MIN_CORRELATION_DENOMINATOR = 1e-8
 _MAX_BLOCK_FRAMES = 32_768
 # FFT 길이가 다른 두 상관의 반올림 차이는 이 계수 * eps * 두 신호의 L2 norm보다 작다. 실측 최댓값은 4 미만이다.
 _FFT_ERROR_FACTOR = 16
-# 블록 검색의 스레드 수. 6개나 8개로 늘려도 CPU 시간만 늘고 시간은 거의 줄지 않는다.
+# 블록 검색의 스레드 수. 더 늘리면 시간은 조금만 줄고 CPU 시간이 늘어난다.
 _SEARCH_WORKERS = 4
 
 

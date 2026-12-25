@@ -12,7 +12,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 |---|---|
 | `test_models.py` | 부분 구간 정렬·겹침·영상 경계 불변식 |
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
-| `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라 |
+| `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라, 세션 계산 재사용의 결과 동일성 |
 | `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
@@ -60,6 +60,8 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 영상 중간의 단절과 다른 세션 재시작이 서로 겹치지 않는 여러 구간으로 나뉘는가
 - 최소 부분 길이보다 짧거나 후보가 애매한 창은 승인하지 않는가
 - flat band가 NaN이나 무한대를 만들지 않는가
+- 영상이 여러 개여도 세션 전체의 FFT와 누적합을 한 번만 계산하는가
+- 보관한 세션 계산을 다시 쓴 결과가 세션 전체를 매번 FFT한 결과와 완전히 같은가. 무음, 거의 무음, 값이 일정한 대역, 반복, 녹음과 거의 같은 길이의 영상을 포함한다
 
 특징 테스트는 고정 seed를 사용하고, 테스트가 통과하기 쉬운 임계값으로 결과를 조작하지 않는다. 기본 임계값을 변경한다면 반복/무관/정확 매칭 세 종류를 함께 재검증한다.
 
@@ -173,12 +175,12 @@ uv run python scripts/benchmark_matcher.py --partial
 
 기본 입력은 50ms hop의 12시간 특징과 60초 영상 200개다. 결과에는 총시간, 영상당 p95, peak RSS가 나온다. `--partial`은 서로 멀리 떨어진 24초 구간 두 개 사이에 12초 무관 구간을 넣어 전체 매칭을 실패시키고, 부분 전역 재탐색과 연속 창 로컬 추적을 실제로 수행한다. 알고리즘 변경 검토 시 두 모드를 측정하고 p99도 기록한다.
 
-2026-07-17 Apple Silicon 재측정 기준:
+2026-12-26 Apple M2 Max 측정 기준:
 
 ```text
 mode              total      p95      p99      peak RSS
-default          31.683 s   0.159 s  0.162 s   287.5 MB
---partial       160.178 s   0.806 s  0.809 s   288.5 MB
+default           4.899 s   0.025 s  0.026 s   376.5 MB
+--partial        24.465 s   0.125 s  0.129 s   473.7 MB
 ```
 
 CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 않는다. 대신 알고리즘 변경 PR에 동일 하드웨어 전후 수치를 기록한다.
