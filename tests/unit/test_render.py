@@ -1885,26 +1885,62 @@ def test_렌더러는_속도_보정과_앞_무음을_반영한_길이만큼_녹�
         _render_with(_RecordingReads((28.2, _REREAD_ERROR)), replace(plan, overwrite=True))
 
 
+def _two_segment_fallback(output: Path) -> RenderPlan:
+    session = _session()
+    segments = (RenderSegment(session, 0, 10, 10, 1), RenderSegment(session, 15, 40, 10, 1))
+    return RenderPlan(_video(), session, output, 0, 1, mode=RenderMode.FALLBACK, segments=segments)
+
+
+@pytest.mark.parametrize(
+    ("read_seconds", "succeeds"),
+    [pytest.param(10.0, True, id="after-segment"), pytest.param(4.0, False, id="inside-segment")],
+)
+def test_fallback은_오류가_난_구간의_녹음만_다시_읽어_확인한다(
+    tmp_path: Path,
+    read_seconds: float,
+    succeeds: bool,
+) -> None:
+    plan = _two_segment_fallback(tmp_path / "clip.mp4")
+    stderr = "[in#2/concat @ 0x1] Error during demuxing: Input/output error"
+    reads = _RecordingReads((read_seconds, _REREAD_ERROR), render_stderr=stderr)
+
+    if succeeds:
+        assert _render_with(reads, plan) == plan.output_path
+    else:
+        with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+            _render_with(reads, plan)
+
+    assert [command[command.index("-ss") + 1] for command in reads.reread_commands] == ["40"]
+
+
+@pytest.mark.parametrize("rereads", [((20.0, ""), (10.0, _REREAD_ERROR)), ((10.0, _REREAD_ERROR), (20.0, ""))])
+def test_fallback은_다른_구간의_반복되는_오류가_있어도_잠시_끊긴_구간을_오류로_남긴다(
+    tmp_path: Path,
+    rereads: tuple[tuple[float, str], tuple[float, str]],
+) -> None:
+    stderr = "\n".join(f"[in#{number}/concat @ 0x1] Error during demuxing: Input/output error" for number in (1, 2))
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(
+            _RecordingReads(*rereads, render_stderr=stderr),
+            _two_segment_fallback(tmp_path / "clip.mp4"),
+        )
+
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("second_read_seconds", "succeeds"),
     [pytest.param(10.0, True, id="after-segment"), pytest.param(4.0, False, id="inside-segment")],
 )
-def test_fallback은_구간마다_필요한_녹음을_읽었는지_확인한다(
+def test_fallback은_어느_구간의_오류인지_모르면_모든_구간을_확인한다(
     tmp_path: Path,
     second_read_seconds: float,
     succeeds: bool,
 ) -> None:
-    session = _session()
-    plan = RenderPlan(
-        _video(),
-        session,
-        tmp_path / "clip.mp4",
-        0,
-        1,
-        mode=RenderMode.FALLBACK,
-        segments=(RenderSegment(session, 0, 10, 10, 1), RenderSegment(session, 15, 40, 10, 1)),
-    )
-    reads = _RecordingReads((20.0, ""), (second_read_seconds, _REREAD_ERROR))
+    plan = _two_segment_fallback(tmp_path / "clip.mp4")
+    stderr = "[concat @ 0x1] Impossible to open 'part 2.wav'"
+    reads = _RecordingReads((20.0, ""), (second_read_seconds, _REREAD_ERROR), render_stderr=stderr)
 
     if succeeds:
         assert _render_with(reads, plan) == plan.output_path

@@ -1128,8 +1128,9 @@ def _publish_new_output(temp_output: Path, output_path: Path) -> None:
 
 
 # 렌더의 0번 입력은 카메라이고 나머지 입력만 concat demuxer로 읽으므로, 이 문맥의 오류는 모두 녹음 읽기 오류다. 오류
-# 문구는 원인과 FFmpeg 버전마다 달라 보지 않는다. FFmpeg 8은 조각 열기 실패를 입력 번호 없이 남긴다.
-_RECORDING_ERROR_LINE = re.compile(r"^\[(?:in#[1-9]\d*|in#0/concat|concat)[/ ]", re.MULTILINE)
+# 문구는 원인과 FFmpeg 버전마다 달라 보지 않는다. 그룹은 녹음 입력의 번호이며, FFmpeg 8이 번호 없이 남기는 조각 열기
+# 실패에서는 비어 있다.
+_RECORDING_ERROR_LINE = re.compile(r"^\[(?:in#([1-9]\d*)|in#0/concat|concat)[/ ]", re.MULTILINE)
 # FFmpeg는 패킷을 미리 읽어 영상이 끝난 뒤의 녹음 오류도 만난다. 다시 읽을 때 이만큼 더 읽어 그런 오류인지 구분한다.
 _RECORDING_CHECK_LOOKAHEAD_SECONDS = 10.0
 # 녹음 시작 위치와 resampling의 반올림 오차. 어떤 형식의 한 프레임보다도 짧다.
@@ -1185,8 +1186,9 @@ class FFmpegRenderer:
         """
 
         stderr = result.stderr.strip()
-        if _RECORDING_ERROR_LINE.search(stderr) is not None:
-            unread = self._recording_audio_is_missing(plan, manifest_paths)
+        failed_inputs = set(_RECORDING_ERROR_LINE.findall(stderr))
+        if failed_inputs:
+            unread = self._recording_audio_is_missing(plan, manifest_paths, failed_inputs)
         else:
             # 오류 문맥의 이름이 바뀐 FFmpeg에서도 볼륨이 분리된 녹음을 성공으로 남기지 않는다.
             chunks = (chunk for segment in plan.resolved_segments for chunk in segment.session.chunks)
@@ -1194,17 +1196,31 @@ class FFmpegRenderer:
         if unread:
             raise RenderError(f"Recorder audio could not be read to the end: {stderr}")
 
-    def _recording_audio_is_missing(self, plan: RenderPlan, manifest_paths: Mapping[str, Path]) -> bool:
-        """읽기 오류가 난 렌더의 녹음을 다시 읽어, 필요한 소리가 빠졌는지 확인한다."""
+    def _recording_audio_is_missing(
+        self,
+        plan: RenderPlan,
+        manifest_paths: Mapping[str, Path],
+        failed_inputs: set[str],
+    ) -> bool:
+        """읽기 오류가 난 렌더의 녹음을 다시 읽어, 필요한 소리가 빠졌는지 확인한다.
+
+        렌더의 N번 입력은 N번째 배치다. 번호가 없는 오류는 어느 배치의 것인지 알 수 없어 모든 배치를 확인한다.
+        """
 
         error_repeated = False
-        for placement, read_seconds in plan.recording_reads:
+        for number, (placement, read_seconds) in enumerate(plan.recording_reads, start=1):
+            input_failed = str(number) in failed_inputs
+            if not input_failed and "" not in failed_inputs:
+                continue
             command = self.command_builder.build_recording_check(placement, read_seconds, manifest_paths)
             try:
                 check = self._run(command, timeout=_RECORDING_CHECK_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 return True
             if check.returncode == 0 and _RECORDING_ERROR_LINE.search(check.stderr) is None:
+                # 다시 읽을 때 나지 않는 오류는 볼륨이 잠시 끊겼다 돌아온 것이다. 렌더에서 어디까지 읽었는지 알 수 없다.
+                if input_failed:
+                    return True
                 continue
             error_repeated = True
             missing_seconds = read_seconds - _progress_seconds(check.stdout)
@@ -1212,7 +1228,7 @@ class FFmpegRenderer:
                 placement.segment.session, manifest_paths
             ):
                 return True
-        # 다시 읽을 때 나지 않는 오류는 볼륨이 잠시 끊겼다 돌아온 것이다. 렌더에서 어디까지 읽었는지 알 수 없다.
+        # 번호 없는 오류가 어느 배치에서도 다시 나지 않으면 마찬가지로 잠시 끊긴 것이다.
         return not error_repeated
 
     def _ends_with_partial_adts_header(self, session: RecordingSession, manifest_paths: Mapping[str, Path]) -> bool:

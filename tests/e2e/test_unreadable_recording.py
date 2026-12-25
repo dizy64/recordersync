@@ -110,6 +110,21 @@ def _heard_seconds(path: Path) -> float:
     return float(np.count_nonzero(np.sqrt(np.mean(np.square(windows), axis=1)) > 1e-4)) / 10
 
 
+def _reattach_after_first_command(monkeypatch: pytest.MonkeyPatch, chunk: Path) -> None:
+    """조각을 떼어 두었다가 렌더 명령이 끝난 직후 제자리에 돌려놓는다."""
+
+    detached = chunk.rename(chunk.with_name("detached"))
+    run = FFmpegRenderer._run
+
+    def run_then_reattach(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+        result = run(command, timeout)
+        if detached.exists():
+            detached.rename(chunk)
+        return result
+
+    monkeypatch.setattr(FFmpegRenderer, "_run", staticmethod(run_then_reattach))
+
+
 class _DetachAfterAnalysis(FFmpegAudioAnalyzer):
     """음량 분석을 마친 뒤 렌더를 시작하기 전에 녹음이 사라지는 상황."""
 
@@ -202,20 +217,35 @@ def test_렌더가_끝나기_전에_다시_연결된_녹음도_오류로_남긴�
 ) -> None:
     project = _project(clip, wav_recording, tmp_path)
     plan = _plan(project, tmp_path / "out" / "clip.mp4", _ACROSS_BOUNDARY)
-    detached = project.chunks[1].rename(tmp_path / "detached")
-    run = FFmpegRenderer._run
-
-    def run_then_reattach(command: list[str], **options: float) -> subprocess.CompletedProcess[str]:
-        result = run(command, **options)
-        if detached.exists():
-            detached.rename(project.chunks[1])
-        return result
-
-    renderer = FFmpegRenderer()
-    monkeypatch.setattr(renderer, "_run", run_then_reattach)
+    _reattach_after_first_command(monkeypatch, project.chunks[1])
 
     with pytest.raises(RenderError, match=_UNREADABLE):
-        renderer.render(plan)
+        FFmpegRenderer().render(plan)
+
+
+def test_fallback에서_다른_녹음의_구간_뒤_오류가_있어도_다시_연결된_녹음을_오류로_남긴다(
+    clip: Path,
+    wav_recording: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project(clip, wav_recording, tmp_path)
+    plan = _plan(project, tmp_path / "out" / "clip.mp4", 0.0)
+    # 두 번째 녹음은 필요한 구간 0.1초 뒤에서 항상 읽기에 실패한다. 이 오류만으로는 소리를 잃지 않는다.
+    (tmp_path / "other").mkdir()
+    other = [
+        _record(tmp_path / "other" / f"{part}.wav", _ENCODINGS["wav"][1], seed=part, duration=8.0) for part in (3, 4)
+    ]
+    other_session = RecordingSession("session-002", tuple(FFmpegTools().probe_audio(chunk) for chunk in other))
+    other[1].unlink()
+    segments = (
+        RenderSegment(plan.session, 0.0, _CHUNK_SECONDS - 1.0, 2.0, 1.0),
+        RenderSegment(other_session, 2.5, 8.0 - 1.1, 1.0, 1.0),
+    )
+    _reattach_after_first_command(monkeypatch, project.chunks[1])
+
+    with pytest.raises(RenderError, match=_UNREADABLE):
+        FFmpegRenderer().render(replace(plan, mode=RenderMode.FALLBACK, segments=segments))
 
 
 def test_영상이_끝난_뒤의_녹음을_읽지_못해도_지금처럼_성공한다(
