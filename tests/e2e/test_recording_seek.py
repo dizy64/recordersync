@@ -81,13 +81,11 @@ def _hear_without_seek(session: RecordingSession, external_start: float, work_di
     """탐색하지 않고 녹음 전체를 디코딩한 뒤 같은 필터를 external_start부터 적용한 정답."""
 
     command = _measure_command(session, 0.0, work_dir)
-    input_index = command.index("-f")
+    assert "-ss" not in command
     filter_index = command.index("-filter_complex") + 1
     cut = f"[0:a:0]atrim=start={external_start:.6f},asetpts=PTS-STARTPTS,"
     command[filter_index] = command[filter_index].replace("[0:a:0]", cut, 1)
-    return _hear(
-        [argument for argument in command[:input_index] if argument not in {"-ss", "0"}] + command[input_index:]
-    )
+    return _hear(command)
 
 
 def _assert_same_sound(actual: _Heard, expected: _Heard) -> None:
