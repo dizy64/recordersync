@@ -6,7 +6,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1790,3 +1790,246 @@ def test_렌더러는_영상_복사가_실패하면_재인코딩하지_않고_�
     assert mocked_run.call_count == 1
     assert not plan.output_path.exists()
     assert list((tmp_path / "replace").iterdir()) == []
+
+
+_RECORDING_READ_ERRORS = [
+    pytest.param("[in#1/concat @ 0x1] Error during demuxing: Input/output error", id="read"),
+    pytest.param("[in#1/concat @ 0x1] Impossible to open 'part 2.wav'", id="open"),
+    pytest.param("[concat @ 0x1] Impossible to open 'part 2.wav'", id="open-ffmpeg-8"),
+    pytest.param("[in#1 @ 0x1] Impossible to open 'part 1.wav'", id="open-first"),
+]
+
+
+class _RecordingReads:
+    """렌더 결과와, 읽기 오류를 확인하려고 녹음만 다시 읽은 결과를 차례로 돌려주는 FFmpeg 대역."""
+
+    def __init__(
+        self,
+        *rereads: tuple[float | None, str],
+        render_stderr: str = "[in#1/concat @ 0x1] Error during demuxing: Input/output error",
+        render_returncode: int = 0,
+        last_packet: str = "",
+    ) -> None:
+        self.rereads = list(rereads)
+        self.render_stderr = render_stderr
+        self.render_returncode = render_returncode
+        self.last_packet = last_packet
+        self.renders: list[list[str]] = []
+        self.reread_commands: list[list[str]] = []
+
+    def __call__(self, command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if command[0] == "ffprobe":
+            return CompletedProcess(command, 0, self.last_packet, "")
+        if command[-1].endswith(".mp4"):
+            self.renders.append(command)
+            Path(command[-1]).write_bytes(b"rendered")
+            return CompletedProcess(command, self.render_returncode, "", self.render_stderr)
+        assert timeout is not None
+        self.reread_commands.append(command)
+        seconds, stderr = self.rereads.pop(0)
+        progress = "N/A" if seconds is None else str(round(seconds * 1_000_000))
+        return CompletedProcess(command, 0, f"out_time_us=0\nout_time_us={progress}\nprogress=end\n", stderr)
+
+
+_REREAD_ERROR = "[in#0/concat @ 0x2] Error during demuxing: Input/output error"
+
+
+def _render_with(reads: _RecordingReads, plan: RenderPlan) -> Path:
+    renderer = FFmpegRenderer()
+    with patch.object(renderer, "_run", side_effect=reads):
+        return renderer.render(plan)
+
+
+@pytest.mark.parametrize("stderr", _RECORDING_READ_ERRORS)
+def test_렌더러는_녹음을_끝까지_읽지_못한_결과를_공개하지_않는다(tmp_path: Path, stderr: str) -> None:
+    # FFmpeg는 녹음을 읽다 실패해도 입력이 끝난 것으로 보고 종료 코드 0을 내며, 남은 구간은 apad가 무음으로 채운다.
+    output = tmp_path / "clip.mp4"
+    output.write_bytes(b"original")
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    reads = _RecordingReads((12.0, _REREAD_ERROR), render_stderr=stderr)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(reads, plan)
+
+    assert output.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_렌더러는_다시_연결된_녹음이_정상으로_읽혀도_렌더_중의_읽기_실패를_오류로_남긴다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(_RecordingReads((40.0, "")), plan)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_렌더러는_필요한_구간_뒤의_녹음_오류는_성공으로_처리한다(tmp_path: Path) -> None:
+    # 렌더는 패킷을 미리 읽어 영상이 끝난 뒤의 불량 구간까지 만난다. 영상 30초에 필요한 녹음은 이미 다 읽었다.
+    output = tmp_path / "clip.mp4"
+    reads = _RecordingReads((30.0, _REREAD_ERROR))
+
+    assert _render_with(reads, RenderPlan(_video(), _session(), output, 5, 1)) == output
+
+    [command] = reads.reread_commands
+    assert command[command.index("-ss") + 1] == "5"
+    assert float(command[command.index("-t") + 1]) > 30
+
+
+def test_렌더러는_속도_보정과_앞_무음을_반영한_길이만큼_녹음을_읽었는지_확인한다(tmp_path: Path) -> None:
+    # 카메라 오디오가 2초 늦게 시작하고 녹음이 0초부터 일치하면 앞 2초는 무음이고 28초만 1.01배속으로 읽는다.
+    plan = RenderPlan(_video(audio_start_seconds=2), _session(), tmp_path / "clip.mp4", 0, 1.01)
+
+    _render_with(_RecordingReads((28.28, _REREAD_ERROR)), plan)
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(_RecordingReads((28.2, _REREAD_ERROR)), replace(plan, overwrite=True))
+
+
+@pytest.mark.parametrize(
+    ("second_read_seconds", "succeeds"),
+    [pytest.param(10.0, True, id="after-segment"), pytest.param(4.0, False, id="inside-segment")],
+)
+def test_fallback은_구간마다_필요한_녹음을_읽었는지_확인한다(
+    tmp_path: Path,
+    second_read_seconds: float,
+    succeeds: bool,
+) -> None:
+    session = _session()
+    plan = RenderPlan(
+        _video(),
+        session,
+        tmp_path / "clip.mp4",
+        0,
+        1,
+        mode=RenderMode.FALLBACK,
+        segments=(RenderSegment(session, 0, 10, 10, 1), RenderSegment(session, 15, 40, 10, 1)),
+    )
+    reads = _RecordingReads((20.0, ""), (second_read_seconds, _REREAD_ERROR))
+
+    if succeeds:
+        assert _render_with(reads, plan) == plan.output_path
+    else:
+        with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+            _render_with(reads, plan)
+
+    assert [command[command.index("-ss") + 1] for command in reads.reread_commands] == ["10", "40"]
+
+
+def test_렌더러는_녹음을_읽지_못한_하드웨어_렌더를_libx265로_다시_시도하지_않는다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads((None, _REREAD_ERROR), render_returncode=1)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(reads, plan)
+
+    assert len(reads.renders) == 1
+
+
+def test_렌더러는_libx265_렌더에서도_녹음을_끝까지_읽었는지_확인한다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads((12.0, _REREAD_ERROR))
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if "hevc_videotoolbox" in command:
+            return CompletedProcess(command, 1, "", "hardware failed")
+        return reads(command, timeout)
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(RenderError, match="Recorder audio could not be read to the end"),
+    ):
+        renderer.render(plan)
+
+    assert "libx265" in reads.renders[0]
+
+
+def test_렌더러는_음량_안전_렌더에서_녹음을_읽지_못하면_음량_보고서와_함께_실패한다(tmp_path: Path) -> None:
+    analyzer = MagicMock(spec=FFmpegAudioAnalyzer)
+    analyzer.measure_render_input.return_value = _audio_metrics(integrated_loudness_lufs=-20.0, true_peak_dbtp=-6.0)
+    renderer = FFmpegRenderer(audio_analyzer=analyzer)
+    plan = replace(
+        RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1),
+        audio_level_policy=_audio_level_policy(),
+    )
+
+    with (
+        patch.object(renderer, "_run", side_effect=_RecordingReads((12.0, _REREAD_ERROR))),
+        pytest.raises(AudioLevelRenderError, match="Recorder audio could not be read to the end") as error,
+    ):
+        renderer.render_with_report(plan)
+
+    assert error.value.report.validation_failures[0].startswith("render error: Recorder audio could not be read")
+    analyzer.measure_output.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param("", id="clean"),
+        pytest.param("[in#0/mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] Error during demuxing: Invalid data", id="camera-demux"),
+        pytest.param("[aist#1:0/mp3 @ 0x1] [dec:mp3float @ 0x2] Error submitting packet to decoder", id="decoder"),
+    ],
+)
+def test_렌더러는_녹음_읽기_오류가_없으면_녹음을_다시_읽지_않는다(tmp_path: Path, stderr: str) -> None:
+    recording = tmp_path / "REC.wav"
+    recording.write_bytes(b"audio")
+    session = RecordingSession("session-001", (AudioChunk(recording, 60, 48_000, 2, "pcm_s16le", None),))
+    plan = RenderPlan(_video(), session, tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads(render_stderr=stderr)
+
+    assert _render_with(reads, plan).read_bytes() == b"rendered"
+
+    assert reads.reread_commands == []
+
+
+def test_렌더러는_FFmpeg_오류_형식을_몰라도_사라진_녹음은_읽기_실패로_본다(tmp_path: Path) -> None:
+    session = RecordingSession("session-001", (AudioChunk(tmp_path / "gone.wav", 60, 48_000, 2, "pcm_s16le", None),))
+    plan = RenderPlan(_video(), session, tmp_path / "clip.mp4", 0, 1)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(_RecordingReads(render_stderr="[input 1] read failed"), plan)
+
+
+def test_렌더러는_녹음을_다시_읽는_시간이_제한을_넘으면_읽기_실패로_본다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads()
+
+    def run(command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if timeout is not None:
+            raise TimeoutExpired(command, timeout)
+        return reads(command)
+
+    renderer = FFmpegRenderer()
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(RenderError, match="Recorder audio could not be read to the end"),
+    ):
+        renderer.render(plan)
+
+
+@pytest.mark.parametrize(
+    ("trailing_bytes", "succeeds"),
+    [
+        pytest.param(6, True, id="partial-header"),
+        pytest.param(0, False, id="clean-end"),
+        pytest.param(7, False, id="unread-frame"),
+    ],
+)
+def test_ADTS_녹음_끝에_프레임_머리_일부만_남은_오류는_성공으로_처리한다(
+    tmp_path: Path,
+    trailing_bytes: int,
+    succeeds: bool,
+) -> None:
+    # ADTS는 길이가 추정값이라 실제 녹음이 먼저 끝나도 정상이다. 끝에 남은 7바이트 미만에는 소리가 없다.
+    recording = tmp_path / "REC.aac"
+    recording.write_bytes(bytes(1_000 + trailing_bytes))
+    session = RecordingSession("session-001", (AudioChunk(recording, 60, 48_000, 2, "aac", None),))
+    output = tmp_path / "clip.mp4"
+    reads = _RecordingReads((28.0, _REREAD_ERROR), last_packet="0,300\n700,300\n")
+
+    if succeeds:
+        assert _render_with(reads, RenderPlan(_video(), session, output, 30, 1)) == output
+    else:
+        with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+            _render_with(reads, RenderPlan(_video(), session, output, 30, 1))
