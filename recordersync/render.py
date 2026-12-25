@@ -150,7 +150,7 @@ class _ExternalPlacement:
     @property
     def _decode_start_seconds(self) -> int:
         # FFmpeg 9.0 이하의 concat demuxer는 샘플 시각과 마이크로초 사이의 반올림 오차가 생기는 위치로 탐색하지
-        # 못하고 처음부터 디코딩한다. 정수 초는 모든 sample rate에서 오차가 없다.
+        # 못하고 처음부터 디코딩한다. 정수 초는 첫 조각에서 오차가 없고, 뒤 조각은 앞 조각들의 길이에 따라 남는다.
         return max(0, math.floor(self.seek_seconds - _SEEK_PREROLL_SECONDS))
 
     def input_arguments(self, manifest_path: Path) -> list[str]:
