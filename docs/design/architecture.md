@@ -39,6 +39,7 @@ CLI와 다른 애플리케이션은 `pipeline.py` 또는 `api.py`를 호출한�
 | `sessions.py` | 자연 정렬과 녹음 세션 분리 | `group_recording_sessions()` |
 | `matching.py` | 특징 생성, FFT NCC, confidence, drift | `SessionMatcher`, `match_video_features()` |
 | `recommendation.py` | 매칭 결과의 보수적인 처리 모드 추천 | `recommend_mode()` |
+| `decoding.py` | 저장 장치에 따른 동시 디코딩 수, 작업 풀과 중단, FFmpeg 출력 나눠 읽기 | `decode_executor()`, `run_streaming()` |
 | `media.py` | 파일 탐색, ffprobe, PCM/특징 추출 | `FFmpegTools`, `VideoInfo` |
 | `video_processing.py` | 영상 스트림 복사 가능 여부와 `--video-mode` 판정 정책 | `VideoMode`, `decide_video_processing()` |
 | `audio_levels.py` | 음량 측정값, static gain 판정, 최종 출력 검증 정책 | `AudioLevelPolicy`, `decide_static_gain()`, `validate_output_metrics()` |
@@ -77,7 +78,15 @@ FFmpeg가 첫 오디오 스트림을 8kHz mono `f32le` PCM으로 디코딩한다
 80-200, 200-400, 400-800, 800-1600, 1600-3200, 3200-4000 Hz
 ```
 
-각 대역은 평균 0과 표준편차 1로 정규화한다. 긴 조각에서 거대한 STFT 행렬을 한 번에 복사하지 않도록 4096 frame 블록으로 FFT를 계산한다.
+각 대역은 평균 0과 표준편차 1로 정규화한다. `MultibandFeatureBuilder`는 FFmpeg 출력을 4096 frame 블록씩 받아 특징으로 바꾸고 PCM을 버린다. PCM 전체를 모으면 2시간 조각 하나에 약 550MB가 필요해 여러 조각을 동시에 디코딩할 수 없기 때문이다. 나눠 받아도 FFT에 넣는 블록이 같으므로 결과는 끝자리까지 같다.
+
+### 동시 디코딩
+
+분석은 녹음 조각을 모두 디코딩한 뒤 영상을 디코딩한다. 두 단계 모두 여러 파일을 동시에 디코딩하며, 영상은 앞선 영상을 매칭하는 동안에도 계속 디코딩한다. 결과, 진행 표시, 오류는 디코딩이 끝난 순서가 아니라 원래 파일 순서를 따른다.
+
+동시에 디코딩하는 수는 코어의 절반이며 최대 6개다. 하드디스크는 여러 파일을 번갈아 읽으면 탐색이 늘어 하나씩 읽을 때보다 느려진다. 그래서 그 단계의 모든 파일이 있는 장치를 macOS가 SSD로 보고할 때만(`diskutil info`의 `SolidState`) 동시에 읽는다. USB 하드디스크와 네트워크 볼륨처럼 SSD로 확인되지 않은 장치에서는 파일을 원래 순서대로 하나씩 읽고, 매칭만 다음 영상의 디코딩과 겹쳐 실행한다.
+
+오류나 Ctrl-C로 분석을 멈추면 대기 중인 파일은 시작하지 않고 실행 중인 특징 추출 FFmpeg를 끝낸다. 특징 추출은 `-nostdin`으로 실행한다. 여러 FFmpeg가 같은 터미널의 입력 설정을 바꿨다 되돌리면 분석이 끝난 뒤에도 입력한 글자가 보이지 않을 수 있기 때문이다.
 
 ## 매칭과 confidence
 
