@@ -12,6 +12,7 @@ import recordersync.matching as matching_module
 from recordersync.matching import (
     FeatureTimeline,
     MatchOptions,
+    MultibandFeatureBuilder,
     SessionMatcher,
     build_multiband_features,
     match_video_features,
@@ -522,3 +523,17 @@ def test_저장한_값으로_구한_상관_범위는_세션_전체_FFT의_값을
     curve = matching_module._correlation_curve(session_features[0], video)
     assert np.all((lowest <= curve) & (curve <= highest))
     assert np.count_nonzero(curve) > 0
+
+
+@pytest.mark.parametrize("frame_count", [1, 2, 4_096, 4_097, 8_193])
+@pytest.mark.parametrize("piece_size", [40_000, 4_096 * 400, 4_096 * 400 + 400])
+def test_PCM을_나눠_넣어도_특징이_끝자리까지_같다(frame_count: int, piece_size: int) -> None:
+    # 특징은 4,096프레임 블록으로 계산한다. 블록이 딱 맞거나 마지막 블록이 한 프레임인 길이를 포함한다.
+    sample_count = 400 * frame_count + 400
+    samples = np.random.default_rng(37).normal(size=sample_count).astype(np.float32)
+    builder = MultibandFeatureBuilder()
+
+    for start in range(0, sample_count, piece_size):
+        builder.add(samples[start : start + piece_size])
+
+    assert builder.build().tobytes() == build_multiband_features(samples).tobytes()

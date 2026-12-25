@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from recordersync.decoding import decode_executor
 from recordersync.matching import MatchOptions, SessionMatcher
-from recordersync.media import FFmpegTools, MediaError, discover_audio_files, extract_camera_features
+from recordersync.media import FFmpegTools, MediaError, discover_audio_files, submit_camera_audio
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.render import (
     MixPolicy,
@@ -58,31 +59,37 @@ def match_videos(
     """렌더 부작용 없이 여러 영상을 외부 녹음 세션에 독립 매칭한다."""
 
     resolved_tools = tools or FFmpegTools()
-    matcher = SessionMatcher([resolved_tools.build_session_timeline(session) for session in sessions], options)
+    chunks = [chunk for session in sessions for chunk in session.chunks]
+    with decode_executor([chunk.path for chunk in chunks]) as decoder:
+        chunk_features = decoder.map(resolved_tools.extract_chunk_features, chunks)
+        timelines = [resolved_tools.build_session_timeline(session, chunk_features) for session in sessions]
+    matcher = SessionMatcher(timelines, options)
     matches: list[AudioMatch] = []
-    for path in video_paths:
-        duration_seconds = 0.0
-        try:
-            video = resolved_tools.probe_video(path)
-            duration_seconds = video.duration_seconds
-            if not video.has_audio:
+    with decode_executor(video_paths) as decoder:
+        camera_audio = [submit_camera_audio(resolved_tools, path, decoder) for path in video_paths]
+        for path, (probe, decoded) in zip(video_paths, camera_audio, strict=True):
+            duration_seconds = 0.0
+            try:
+                duration_seconds = probe.result().duration_seconds
+                features = decoded.result()
+                if features is None:
+                    matches.append(
+                        AudioMatch(
+                            path,
+                            duration_seconds,
+                            MatchStatus.ERROR,
+                            reason="Camera audio is required for automatic matching",
+                        )
+                    )
+                else:
+                    matches.append(matcher.match(path, duration_seconds, features))
+            except (MediaError, OSError, ValueError) as exc:
                 matches.append(
                     AudioMatch(
                         path,
                         duration_seconds,
                         MatchStatus.ERROR,
-                        reason="Camera audio is required for automatic matching",
+                        reason=str(exc),
                     )
                 )
-                continue
-            matches.append(matcher.match(path, duration_seconds, extract_camera_features(resolved_tools, video)))
-        except (MediaError, OSError, ValueError) as exc:
-            matches.append(
-                AudioMatch(
-                    path,
-                    duration_seconds,
-                    MatchStatus.ERROR,
-                    reason=str(exc),
-                )
-            )
     return matches
