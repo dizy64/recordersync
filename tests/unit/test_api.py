@@ -94,11 +94,14 @@ def _session_passes(video_count: int) -> int:
         matches = match_videos([Path(f"clip-{index}.mov") for index in range(video_count)], [session], tools=tools)
 
     assert [match.status for match in matches] == [MatchStatus.MATCHED] * video_count
-    return sum(call.args[0].size == 2_000 for call in (*correlate.call_args_list, *cumsum.call_args_list))
+    return sum(call.args[0].shape[-1] == 2_000 for call in (*correlate.call_args_list, *cumsum.call_args_list))
 
 
 def test_여러_영상을_매칭해도_세션_전체_계산은_한_번만_한다() -> None:
-    assert _session_passes(video_count=4) == _session_passes(video_count=1)
+    single = _session_passes(video_count=1)
+
+    assert single > 0
+    assert _session_passes(video_count=4) == single
 
 
 def test_영상_매칭은_probe_실패를_격리하고_다음_영상을_계속한다() -> None:
