@@ -248,7 +248,7 @@ def test_fallback에서_다른_녹음의_구간_뒤_오류가_있어도_다시_�
         FFmpegRenderer().render(replace(plan, mode=RenderMode.FALLBACK, segments=segments))
 
 
-def test_영상이_끝난_뒤의_녹음을_읽지_못해도_지금처럼_성공한다(
+def test_영상이_끝난_뒤의_녹음을_읽지_못해도_성공한다(
     clip: Path,
     recording: tuple[Path, Path],
     tmp_path: Path,
@@ -265,7 +265,7 @@ def test_영상이_끝난_뒤의_녹음을_읽지_못해도_지금처럼_성공�
 
 
 @pytest.mark.parametrize("damage", ["unfinished-wav", "cut-wav", "partial-adts-header", "broken-camera", "quiet"])
-def test_정상으로_읽은_녹음은_손상과_무음이_있어도_지금처럼_성공한다(clip: Path, tmp_path: Path, damage: str) -> None:
+def test_정상으로_읽은_녹음은_손상과_무음이_있어도_성공한다(clip: Path, tmp_path: Path, damage: str) -> None:
     suffix = "aac" if damage == "partial-adts-header" else "wav"
     recording = _record(tmp_path / f"REC_1.{suffix}", _ENCODINGS[suffix][1], seed=1)
     content = recording.read_bytes()
@@ -279,7 +279,7 @@ def test_정상으로_읽은_녹음은_손상과_무음이_있어도_지금처�
     elif damage == "partial-adts-header":
         recording.write_bytes(content + b"\xff\xf1\x4c")
     elif damage == "broken-camera":
-        # 카메라 소리와 화면 데이터 일부가 깨져도 지금은 렌더된다.
+        # 카메라 소리와 화면 데이터 일부가 깨져도 렌더한다.
         video = tmp_path / "broken.mov"
         broken = bytearray(clip.read_bytes())
         middle = len(broken) // 2
