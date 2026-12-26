@@ -37,7 +37,7 @@ CLI와 다른 애플리케이션은 `pipeline.py` 또는 `api.py`를 호출한�
 |---|---|---|
 | `models.py` | 불변 도메인 모델과 상태 | `AudioChunk`, `RecordingSession`, `AudioMatch` |
 | `sessions.py` | 자연 정렬과 녹음 세션 분리 | `group_recording_sessions()` |
-| `matching.py` | 특징 생성, FFT NCC, confidence, drift | `match_video_features()` |
+| `matching.py` | 특징 생성, FFT NCC, confidence, drift | `SessionMatcher`, `match_video_features()` |
 | `recommendation.py` | 매칭 결과의 보수적인 처리 모드 추천 | `recommend_mode()` |
 | `media.py` | 파일 탐색, ffprobe, PCM/특징 추출 | `FFmpegTools`, `VideoInfo` |
 | `video_processing.py` | 영상 스트림 복사 가능 여부와 `--video-mode` 판정 정책 | `VideoMode`, `decide_video_processing()` |
@@ -82,6 +82,10 @@ FFmpeg가 첫 오디오 스트림을 8kHz mono `f32le` PCM으로 디코딩한다
 ## 매칭과 confidence
 
 각 대역은 SciPy의 FFT correlation을 사용한다. numerator만 비교하지 않고 모든 슬라이딩 구간의 합과 제곱합으로 local variance를 구해 normalized cross-correlation(NCC)을 계산한다. 이는 긴 세션의 전체 음량 분산이 특정 구간 점수를 왜곡하는 문제를 막는다.
+
+세션 전체의 FFT와 누적합은 영상이나 부분 매칭 창마다 반복하지 않는다. `SessionMatcher`가 1/4씩 겹치는 32,768프레임 블록의 spectrum과 누적합을 한 번만 계산해 보관하고, 검색할 때는 영상 특징의 spectrum만 곱한다(overlap-save). 보관하는 값은 녹음 길이에만 비례하며 세션 프레임마다 약 160바이트, 24시간에 약 276MB다. 블록의 1/4인 약 6분 50초보다 긴 영상의 전체 검색은 보관한 값을 쓰지 않고 세션 전체를 FFT한다. 그 영상의 부분 매칭 창은 보관한 값을 쓴다.
+
+FFT 길이가 다르면 상관 값의 끝자리 반올림이 달라질 수 있다. 매칭 결과가 바뀌지 않도록 반올림 오차의 상한으로 위치마다 하한과 상한을 구하고, 두 곡선에서 고른 최고·차순위 peak의 위치와 값이 같을 때만 그대로 쓴다. 다르면 세션 전체를 FFT해 다시 구한다.
 
 최고 peak 주변 기본 1초를 제외한 뒤 차순위 peak를 찾는다. 영상 전체 길이를 제외하면 서로 겹치지만 실제로 다른 반복 음악 구간을 놓칠 수 있으므로 제외 반경을 늘리지 않는다.
 
@@ -228,4 +232,4 @@ CLI는 영상·오디오 확장자의 리포트 경로만 인자 검증 단계�
 
 ## 성능 기준
 
-`scripts/benchmark_matcher.py`가 12시간 특징 타임라인과 60초 영상 200개를 생성한다. 2026-07-17 Apple Silicon 측정값은 일반 모드 총 31.683초, 영상당 p95 0.159초, p99 0.162초, peak RSS 287.5MB였다. 전체 매칭이 실패하고 중간 단절 뒤 전역 재탐색하는 실제 `--partial` 입력은 총 160.178초, p95 0.806초, p99 0.809초, peak RSS 288.5MB였다. 기준은 총 600초와 2GB다. 숫자를 갱신할 때 하드웨어와 날짜를 함께 기록한다.
+`scripts/benchmark_matcher.py`가 12시간 특징 타임라인과 60초 영상 200개를 생성한다. 2026-12-26 Apple M2 Max 측정값은 일반 모드 총 4.899초, 영상당 p95 0.025초, p99 0.026초, peak RSS 376.5MB였다. 전체 매칭이 실패하고 중간 단절 뒤 전역 재탐색하는 실제 `--partial` 입력은 총 24.465초, p95 0.125초, p99 0.129초, peak RSS 473.7MB였다. 세션 계산을 다시 쓰기 전에는 같은 기기에서 33.183초와 162.349초, peak RSS 289MB였다. 기준은 총 600초와 2GB다. 숫자를 갱신할 때 하드웨어와 날짜를 함께 기록한다.

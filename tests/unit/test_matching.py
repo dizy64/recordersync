@@ -12,11 +12,12 @@ import recordersync.matching as matching_module
 from recordersync.matching import (
     FeatureTimeline,
     MatchOptions,
+    SessionMatcher,
     build_multiband_features,
     match_video_features,
     refine_feature_alignment,
 )
-from recordersync.models import AudioMatchSegment, MatchStatus
+from recordersync.models import AudioMatch, AudioMatchSegment, MatchStatus
 
 
 def _standardize(features: np.ndarray) -> np.ndarray:
@@ -390,3 +391,134 @@ def test_전체_매칭이_성공하면_부분_구간을_추가로_탐색하지_�
 
     assert result.status is MatchStatus.MATCHED
     find_partial.assert_not_called()
+
+
+def _match_with_full_fft(video: np.ndarray, sessions: list[FeatureTimeline], options: MatchOptions) -> AudioMatch:
+    """검색할 때마다 세션 전체를 FFT한 결과. 저장한 값을 다시 쓰는 매칭의 기준이다."""
+
+    def top_peaks(
+        index: matching_module._SessionIndex, reference: np.ndarray, exclusion_frames: int
+    ) -> list[tuple[int, float]]:
+        curve = matching_module._correlation_curve(index.timeline.features, reference)
+        return matching_module._top_peaks(curve, exclusion_frames)
+
+    with patch.object(matching_module._SessionIndex, "top_peaks", top_peaks):
+        return match_video_features(Path("clip.mov"), video.shape[1] * 0.05, video, sessions, options)
+
+
+def _reuse_case(name: str) -> tuple[np.ndarray, list[np.ndarray]]:
+    rng = np.random.default_rng(20261226)
+    session = rng.normal(size=(6, 6_000))
+    other = rng.normal(size=(6, 900))
+    noise = rng.normal(size=(6, 300))
+    match name:
+        case "전체_일치":
+            video = session[:, 1_000:1_600] + rng.normal(scale=0.3, size=(6, 600))
+        case "두_세션에_걸친_부분_일치":
+            video = np.concatenate((session[:, 1_000:1_300], noise, other[:, 200:500]), axis=1)
+        case "무관한_영상":
+            video = rng.normal(size=(6, 600))
+        case "녹음의_긴_무음":
+            session[:, 2_000:5_000] = -1.7
+            video = session[:, 1_800:2_400] + rng.normal(scale=0.3, size=(6, 600))
+        case "거의_무음인_녹음":
+            video = session[:, 1_000:1_600] + rng.normal(scale=0.3, size=(6, 600))
+            session = -1.7 + session * 1e-6
+        case "값이_일정한_대역":
+            session[2] = 0
+            video = session[:, 1_000:1_600].copy()
+            video[4] = 0.3 + rng.normal(scale=1e-7, size=600)
+        case "무음_영상":
+            video = np.full((6, 600), 0.3)
+        case "완전히_같은_반복":
+            session[:, 3_000:3_600] = session[:, 1_000:1_600]
+            video = session[:, 1_000:1_600] + rng.normal(scale=0.3, size=(6, 600))
+        case "끝자리만_다른_반복":
+            session[:, 3_000:3_600] = session[:, 1_000:1_600]
+            session[:, 3_300] *= 1 + 1e-6
+            video = session[:, 1_000:1_600] + rng.normal(scale=0.3, size=(6, 600))
+        case "저장한_블록의_4분의_1보다_긴_영상":
+            video = session[:, 2_900:4_400] + rng.normal(scale=0.3, size=(6, 1_500))
+        case "녹음과_거의_같은_길이":
+            video = session[:, 1:-1] + rng.normal(scale=0.3, size=(6, 5_998))
+        case "녹음보다_긴_영상":
+            session = session[:, :900]
+            video = np.concatenate((noise, session, noise), axis=1)
+        case _:
+            raise AssertionError(name)
+    return video.astype(np.float32), [session.astype(np.float32), other.astype(np.float32)]
+
+
+@pytest.mark.parametrize("enable_partial", [False, True], ids=["전체만", "부분_포함"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "전체_일치",
+        "두_세션에_걸친_부분_일치",
+        "무관한_영상",
+        "녹음의_긴_무음",
+        "거의_무음인_녹음",
+        "값이_일정한_대역",
+        "무음_영상",
+        "완전히_같은_반복",
+        "끝자리만_다른_반복",
+        "저장한_블록의_4분의_1보다_긴_영상",
+        "녹음과_거의_같은_길이",
+        "녹음보다_긴_영상",
+    ],
+)
+def test_세션_계산을_다시_써도_매칭_결과가_완전히_같다(case: str, enable_partial: bool) -> None:
+    video, session_features = _reuse_case(case)
+    sessions = [
+        FeatureTimeline(f"session-{index:03d}", features, 0.05) for index, features in enumerate(session_features, 1)
+    ]
+    options = MatchOptions(enable_partial=enable_partial)
+    matcher = SessionMatcher(sessions, options)
+    matcher.match(Path("previous.mov"), 5.0, session_features[1][:, 300:400])
+
+    result = matcher.match(Path("clip.mov"), video.shape[1] * 0.05, video)
+
+    assert result == _match_with_full_fft(video, sessions, options)
+
+
+def test_결과값과_같거나_바로_옆인_임계값에서도_판정이_같다() -> None:
+    video, session_features = _reuse_case("전체_일치")
+    sessions = [FeatureTimeline("session-001", session_features[0], 0.05)]
+    exact = _match_with_full_fft(video, sessions, MatchOptions())
+    thresholds = (np.nextafter(exact.peak_margin, 0), exact.peak_margin, np.nextafter(exact.peak_margin, 1))
+
+    statuses = [
+        match_video_features(
+            Path("clip.mov"), 30.0, video, sessions, MatchOptions(min_peak_margin=float(threshold))
+        ).status
+        for threshold in thresholds
+    ]
+
+    assert statuses == [MatchStatus.MATCHED, MatchStatus.MATCHED, MatchStatus.AMBIGUOUS]
+
+
+def test_반올림_오차로_peak가_달라질_수_있으면_세션_전체를_다시_FFT한다() -> None:
+    video, session_features = _reuse_case("전체_일치")
+    sessions = [FeatureTimeline("session-001", session_features[0], 0.05)]
+    expected = _match_with_full_fft(video, sessions, MatchOptions())
+
+    with (
+        patch.object(matching_module, "_FFT_ERROR_FACTOR", 1e12),
+        patch.object(matching_module, "_correlation_curve", wraps=matching_module._correlation_curve) as full_fft,
+    ):
+        result = match_video_features(Path("clip.mov"), 30.0, video, sessions, MatchOptions())
+
+    assert result == expected
+    assert full_fft.call_args_list[0].args[0].shape == session_features[0].shape
+
+
+@pytest.mark.parametrize("case", ["전체_일치", "녹음의_긴_무음", "거의_무음인_녹음", "값이_일정한_대역"])
+def test_저장한_값으로_구한_상관_범위는_세션_전체_FFT의_값을_포함한다(case: str) -> None:
+    video, session_features = _reuse_case(case)
+    index = matching_module._SessionIndex(FeatureTimeline("session-001", session_features[0], 0.05))
+
+    lowest, highest = index._correlation_bounds(video)
+
+    curve = matching_module._correlation_curve(session_features[0], video)
+    assert np.all((lowest <= curve) & (curve <= highest))
+    assert np.count_nonzero(curve) > 0
