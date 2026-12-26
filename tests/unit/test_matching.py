@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tracemalloc
 from pathlib import Path
 from unittest.mock import patch
 
@@ -537,3 +538,29 @@ def test_PCM을_나눠_넣어도_특징이_끝자리까지_같다(frame_count: i
         builder.add(samples[start : start + piece_size])
 
     assert builder.build().tobytes() == build_multiband_features(samples).tobytes()
+
+
+@pytest.mark.parametrize("frame_count", [512, 513, 4_096 + 513])
+def test_블록을_나눠_FFT해도_특징이_끝자리까지_같다(frame_count: int) -> None:
+    samples = np.random.default_rng(43).normal(size=400 * frame_count + 400).astype(np.float32)
+
+    with patch.object(matching_module, "_FFT_BATCH_FRAMES", 4_096):
+        whole_block = build_multiband_features(samples)
+
+    assert build_multiband_features(samples).tobytes() == whole_block.tobytes()
+
+
+def test_PCM을_나눠_넣으면_녹음_길이와_관계없이_작업_메모리가_작다() -> None:
+    # 여러 파일을 동시에 디코딩하므로 특징 계산 하나가 쓰는 메모리가 그 수만큼 늘어난다.
+    builder = MultibandFeatureBuilder()
+    piece = np.random.default_rng(41).normal(size=builder.block_samples).astype(np.float32)
+
+    tracemalloc.start()
+    try:
+        for _ in range(20):
+            builder.add(piece)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak_bytes < 40 * 2**20

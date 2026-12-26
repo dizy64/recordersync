@@ -25,6 +25,8 @@ _MIN_REFINEMENT_CORRELATION = 0.5
 _MIN_REFINEMENT_PEAK_MARGIN = 0.02
 _MIDPOINT_ALIGNMENT_TOLERANCE_SECONDS = 0.15
 _MIN_REFERENCE_ENERGY = 1e-8
+# 특징 블록 안에서 한 번에 FFT하는 프레임 수. 결과는 그대로이고 디코딩 하나가 쓰는 메모리만 줄인다.
+_FFT_BATCH_FRAMES = 512
 _MIN_CORRELATION_DENOMINATOR = 1e-8
 # 저장해 둔 spectrum의 블록 길이 상한. 블록의 1/4(50ms 간격에서 약 6분 50초)보다 긴 영상은 저장한 값을 쓰지 않는다.
 _MAX_BLOCK_FRAMES = 32_768
@@ -182,9 +184,12 @@ class MultibandFeatureBuilder:
 
     def _append_energies(self, frame_count: int) -> None:
         windows = np.lib.stride_tricks.sliding_window_view(self._pending, self._frame_size)
-        frames = windows[np.arange(frame_count) * self._hop_size] * self._window
-        spectrum = np.fft.rfft(frames, axis=1)
-        power = np.square(np.abs(spectrum))
+        starts = np.arange(frame_count) * self._hop_size
+        powers = []
+        for first in range(0, frame_count, _FFT_BATCH_FRAMES):
+            frames = windows[starts[first : first + _FFT_BATCH_FRAMES]] * self._window
+            powers.append(np.square(np.abs(np.fft.rfft(frames, axis=1))))
+        power = np.concatenate(powers)
         energies = np.empty((len(self._band_masks), frame_count), dtype=np.float32)
         for band_index, mask in enumerate(self._band_masks):
             energies[band_index] = np.log1p(power[:, mask].mean(axis=1))
