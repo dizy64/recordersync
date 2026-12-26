@@ -374,6 +374,7 @@ esac
 | `Video stream copy is not possible` | `--video-mode copy`에서 복사 조건을 만족하지 않는 영상. `video_processing.reason_code`를 확인하고 `auto` 또는 `encode`로 다시 실행 |
 | `FFmpeg video stream copy failed` | 원본 스트림을 MP4로 다시 담는 중 실패. FFmpeg stderr를 확인하고 필요하면 `--video-mode encode`를 명시 |
 | `Recorder audio could not be read to the end` | 렌더 중 녹음을 끝까지 읽지 못함. 녹음 볼륨의 연결과 녹음 파일이 재생되는지 확인하고 해당 영상을 다시 실행. 결과는 만들지 않으며 기존 결과는 그대로 있음 |
+| `Source video could not be read to the end` | 렌더 중 원본 영상을 끝까지 읽지 못함. 영상 볼륨의 연결을 확인하고 해당 영상을 다시 실행. 연결에 문제가 없으면 파일을 다른 디스크로 복사할 수 있는지 확인. 결과는 만들지 않으며 기존 결과는 그대로 있음 |
 | `Output path is shared with another video in this batch` | 확장자나 대소문자·유니코드 정규화만 다른 원본이 같은 `<stem>.mp4`가 됨. 원본 이름을 바꾸거나 폴더를 나눠 실행 |
 | `Output path is an existing directory` | 출력 자리에 같은 이름의 폴더가 있음. 폴더를 옮기거나 다른 `--output-dir`을 지정 |
 | `Output directory must be a folder` | `--output-dir`이나 그 상위 경로가 파일 또는 끊어진 링크. 폴더 경로를 지정 |

@@ -291,16 +291,28 @@ def _is_matroska(container_format: str | None) -> bool:
     return "matroska" in (container_format or "").split(",")
 
 
-def _reads_to_end(source: BinaryIO | None) -> bool:
+def is_still_readable(source: BinaryIO) -> bool:
+    """열어 둔 파일의 볼륨이 아직 연결돼 있는지 첫 바이트를 읽어 확인한다. source는 버퍼 없이 열어야 한다."""
+
+    try:
+        source.seek(0)
+        source.read(1)
+    except OSError:
+        return False
+    return True
+
+
+def reads_to_end(source: BinaryIO | None) -> bool:
     """디코딩 전에 열어 둔 파일을 지금도 끝까지 읽을 수 있는지 확인한다.
 
-    FFmpeg는 녹음이 원래 손상됐을 때도, 읽는 도중 볼륨이 분리됐을 때도 같은 문구를 남긴다. 분리된 볼륨에서 열어 둔
+    FFmpeg는 파일이 원래 손상됐을 때도, 읽는 도중 볼륨이 분리됐을 때도 같은 문구를 남긴다. 분리된 볼륨에서 열어 둔
     파일은 볼륨을 다시 연결해도 읽을 수 없으므로, 새로 열지 않고 이 파일을 읽어야 둘을 구분할 수 있다.
     """
 
     if source is None:
         return False
     try:
+        source.seek(0)
         while source.read(_SOURCE_CHECK_BYTES):
             pass
     except OSError:
@@ -517,7 +529,7 @@ class FFmpegTools:
                 )
             except subprocess.TimeoutExpired as exc:
                 raise MediaError(f"Timed out extracting audio features: {path}") from exc
-            if returncode == 0 and DEMUX_ERROR in stderr and not _reads_to_end(source):
+            if returncode == 0 and DEMUX_ERROR in stderr and not reads_to_end(source):
                 raise MediaError(
                     f"Failed to decode audio from {path}: the file could not be read to the end: {stderr.strip()}"
                 )

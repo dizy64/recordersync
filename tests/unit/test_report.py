@@ -841,6 +841,7 @@ def test_모든_영상_처리_사유는_한국어와_영어_문장을_가진다(
     [
         ("FFmpeg video stream copy failed: bad", "원본 영상 스트림 복사에 실패했습니다: bad"),
         ("Recorder audio could not be read to the end: bad", "녹음을 끝까지 읽지 못했습니다: bad"),
+        ("Source video could not be read to the end: bad", "원본 영상을 끝까지 읽지 못했습니다: bad"),
     ],
 )
 def test_렌더_실행_실패_사유는_한국어로_번역한다(reason: str, translated: str) -> None:
