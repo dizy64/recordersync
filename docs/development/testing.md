@@ -14,9 +14,11 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
 | `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라, 세션 계산 재사용의 결과 동일성 |
 | `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
-| `test_decoding.py` | 저장 장치별 동시 실행 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 실행과 출력 나눠 읽기 |
-| `test_render_batch.py` | 동시에 렌더할 영상의 조건과 수, 결과와 진행 표시의 순서, 실패, 디스크 공간 부족, 입력 끊김, 중단 |
+| `test_decoding.py` | 저장 장치별 동시 실행 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 실행과 출력 나눠 읽기, 멈춘 명령 끝내기 |
+| `test_process_activity.py` | 진행이 없다고 판단하는 기준, macOS와 Linux에서 읽은 프로세스 상태 |
+| `test_render_batch.py` | 동시에 렌더할 영상의 조건과 수, 결과와 진행 표시의 순서, 실패, 디스크 공간 부족, 입력 끊김, 멈춘 렌더, 중단 |
 | `e2e/test_concurrent_render.py` | 하나씩 렌더한 결과와의 바이트·리포트 비교, 실행 중인 CLI에 보낸 SIGINT의 뒷정리 |
+| `e2e/test_stalled_ffmpeg.py` | 도중에 멈춘 FFmpeg의 오류 처리와 기존 결과 보존, FFmpeg 8.0.1을 멈추게 하는 저장 배치의 렌더 |
 | `e2e/test_disconnected_volume.py` | 디코딩 도중 볼륨이 분리됐다 다시 연결될 때의 오류 처리. 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
@@ -95,6 +97,9 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 소프트웨어 폴백도 실패하면 최종 파일이 남지 않는가
 - 종료 코드가 0이어도 녹음 입력의 읽기 오류로 소리가 빠졌으면 결과를 공개하지 않고 libx265로 다시 시도하지 않는가. 다시 읽을 때 재현되지 않는 오류도 실패로 남기고, 필요한 구간 뒤의 오류·디코딩 오류는 성공으로 두는가
 - 종료 코드가 0이어도 원본 영상을 끝까지 읽지 못했으면 결과를 공개하지 않고 libx265로 다시 시도하지 않는가. 볼륨이 바로 다시 연결된 경우도 실패로 남기고, 다시 읽어도 같은 오류가 나는 손상된 영상은 읽은 만큼 렌더하는가
+- 도중에 멈춘 FFmpeg를 끝내고, 결과를 공개하거나 libx265로 다시 시도하지 않고, 하나씩 렌더할 때와 동시에 렌더할 때 모두 다른 영상을 계속 렌더하는가
+- 느리게 읽거나 쓰거나, 계산만 하거나, 크기가 그대로인 파일을 고쳐 쓰거나, 디스크를 기다리거나, Ctrl-Z로 멈춘 FFmpeg를 끝내지 않는가
+- 멈추는 결함이 있는 FFmpeg 버전에서만 영상을 복사하는 mix와 fallback이 카메라 소리를 영상과 다른 입력에서 읽고, 그 입력의 읽기 오류도 원본 영상의 오류로 보는가
 - 기존 출력이 `--overwrite` 없이 보존되는가
 - 기본 출력명에 자동 suffix가 없고 명시한 prefix/suffix만 적용되는가
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
@@ -174,7 +179,8 @@ features = rng.normal(size=(6, 100)).astype(np.float32)
 - NumPy 배열은 `float32`, shape은 `band x frame`을 사용한다.
 - `FFmpegTools`와 `FFmpegRenderer`는 `MagicMock(spec=...)`으로 잘못된 메서드 호출을 조기에 잡는다.
 - subprocess 결과는 `CompletedProcess`로 성공·실패·stderr를 명시한다. 출력을 나눠 읽거나 도중에 끝내는 동작은 `tmp_path`에 만든 대역 실행 파일로 확인한다.
-- 단위 테스트는 실행하는 컴퓨터의 저장 장치를 조회하지 않는다. `conftest.py`가 기본값을 SSD가 아닌 장치로 정하므로, 동시 실행을 확인할 때만 SSD로 바꾼다. 동시 렌더 E2E는 `concurrent_cli.py`로 SSD 여부를 정해 CI에서도 같은 경로를 실행한다.
+- 단위 테스트는 실행하는 컴퓨터의 저장 장치와 FFmpeg 버전을 조회하지 않는다. `conftest.py`가 기본값을 SSD가 아닌 장치와 FFmpeg 9.1로 정하므로, 동시 실행을 확인할 때만 SSD로 바꾼다. 동시 렌더 E2E는 `concurrent_cli.py`로 SSD 여부를 정해 CI에서도 같은 경로를 실행한다.
+- 멈춘 FFmpeg의 기준 시간 10분은 사용자 옵션이 아니다. 테스트는 `decoding._STALL_POLICY`를 바꾸고, CLI를 실행하는 E2E는 `short_stall_cli.py`로 줄인다.
 - 파일은 `tmp_path`에 만들고 사용자 홈의 실제 미디어를 참조하지 않는다.
 - 날짜는 timezone-aware UTC를 사용한다.
 - 예외 타입뿐 아니라 운영자가 이해할 수 있는 핵심 메시지도 확인한다.
