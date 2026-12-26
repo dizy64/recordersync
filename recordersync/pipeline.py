@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from recordersync.audio_levels import AudioLevelPolicy, AudioLevelReport
+from recordersync.decoding import decode_executor
 from recordersync.matching import MatchOptions, SessionMatcher
 from recordersync.media import (
     FFmpegTools,
@@ -16,7 +17,7 @@ from recordersync.media import (
     VideoInfo,
     discover_audio_files,
     discover_video_files,
-    extract_camera_features,
+    submit_camera_audio,
 )
 from recordersync.mix_analysis import (
     FFmpegMixAnalyzer,
@@ -335,48 +336,53 @@ class RecorderSyncPipeline:
         if selection_callback is not None:
             selection_callback("video", tuple(video_paths))
 
-        chunks = [self.tools.probe_audio(path) for path in audio_paths]
-        sessions = tuple(group_recording_sessions(chunks, gap_seconds=session_gap_seconds))
-        if progress_callback is not None:
-            progress_callback("audio", 0, len(sessions), "")
         timelines = []
-        for index, session in enumerate(sessions, start=1):
-            timelines.append(self.tools.build_session_timeline(session))
+        with decode_executor(audio_paths) as decoder:
+            chunks = list(decoder.map(self.tools.probe_audio, audio_paths))
+            sessions = tuple(group_recording_sessions(chunks, gap_seconds=session_gap_seconds))
             if progress_callback is not None:
-                progress_callback("audio", index, len(sessions), session.id)
+                progress_callback("audio", 0, len(sessions), "")
+            chunk_features = [decoder.map(self.tools.extract_chunk_features, session.chunks) for session in sessions]
+            for index, (session, decoded_chunks) in enumerate(zip(sessions, chunk_features, strict=True), start=1):
+                timelines.append(self.tools.build_session_timeline(session, list(decoded_chunks)))
+                if progress_callback is not None:
+                    progress_callback("audio", index, len(sessions), session.id)
 
         matcher = SessionMatcher(timelines, match_options)
         videos: list[VideoInfo] = []
         matches: list[AudioMatch] = []
         if progress_callback is not None:
             progress_callback("match", 0, len(video_paths), "")
-        for index, video_path in enumerate(video_paths, start=1):
-            try:
-                video = self.tools.probe_video(video_path)
-                videos.append(video)
-                if not video.has_audio:
+        with decode_executor(video_paths) as decoder:
+            camera_audio = [submit_camera_audio(self.tools, path, decoder) for path in video_paths]
+            for index, (video_path, audio) in enumerate(zip(video_paths, camera_audio, strict=True), start=1):
+                probe, decoded = audio
+                try:
+                    video = probe.result()
+                    videos.append(video)
+                    features = decoded.result()
+                    if features is None:
+                        matches.append(
+                            AudioMatch(
+                                video.path,
+                                video.duration_seconds,
+                                MatchStatus.ERROR,
+                                reason="Camera audio is required for automatic matching",
+                            )
+                        )
+                    else:
+                        matches.append(matcher.match(video.path, video.duration_seconds, features))
+                except (MediaError, ValueError) as exc:
                     matches.append(
                         AudioMatch(
-                            video.path,
-                            video.duration_seconds,
+                            video_path,
+                            0.0,
                             MatchStatus.ERROR,
-                            reason="Camera audio is required for automatic matching",
+                            reason=str(exc),
                         )
                     )
-                else:
-                    features = extract_camera_features(self.tools, video)
-                    matches.append(matcher.match(video.path, video.duration_seconds, features))
-            except (MediaError, ValueError) as exc:
-                matches.append(
-                    AudioMatch(
-                        video_path,
-                        0.0,
-                        MatchStatus.ERROR,
-                        reason=str(exc),
-                    )
-                )
-            if progress_callback is not None:
-                progress_callback("match", index, len(video_paths), video_path.name)
+                if progress_callback is not None:
+                    progress_callback("match", index, len(video_paths), video_path.name)
         return AnalysisBundle(sessions, tuple(videos), tuple(matches))
 
     def _recommend_mix(

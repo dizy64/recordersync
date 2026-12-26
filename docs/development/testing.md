@@ -14,6 +14,8 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
 | `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라, 세션 계산 재사용의 결과 동일성 |
 | `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
+| `test_decoding.py` | 저장 장치별 동시 디코딩 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 출력 나눠 읽기 |
+| `e2e/test_disconnected_volume.py` | 디코딩 도중 볼륨이 분리됐다 다시 연결될 때의 오류 처리. 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
 | `test_render.py` | 출력명·경로 안전, 다중 구간 폴백, 음량 분석/채널 정책, 최종 AAC 검증, 원자 출력 |
@@ -63,9 +65,19 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 최소 부분 길이보다 짧거나 후보가 애매한 창은 승인하지 않는가
 - flat band가 NaN이나 무한대를 만들지 않는가
 - 영상이 여러 개여도 세션 전체의 FFT와 누적합을 한 번만 계산하는가
+- PCM을 나눠 받아 만든 특징이 전체를 한 번에 바꾼 특징과 끝자리까지 같은가
 - 보관한 세션 계산을 다시 쓴 결과가 세션 전체를 매번 FFT한 결과와 완전히 같은가. 무음, 거의 무음, 값이 일정한 대역, 반복, 녹음과 거의 같은 길이의 영상을 포함한다
 
 특징 테스트는 고정 seed를 사용하고, 테스트가 통과하기 쉬운 임계값으로 결과를 조작하지 않는다. 기본 임계값을 변경한다면 반복/무관/정확 매칭 세 종류를 함께 재검증한다.
+
+### 동시 디코딩
+
+- SSD에서는 녹음 조각과 영상을 동시에 디코딩하고, 조각이 하나뿐인 세션이 여러 개여도 함께 디코딩하는가
+- 하드디스크, 네트워크 볼륨, 종류를 확인하지 못한 장치에서는 파일을 원래 순서대로 하나씩만 읽는가
+- 매칭하는 동안 다음 영상을 디코딩하는가
+- 디코딩이 끝나는 순서가 달라져도 매칭 결과, 진행 표시, 보고하는 오류가 하나씩 읽을 때와 같은가
+- 오류나 Ctrl-C로 멈추면 실행 중인 FFmpeg를 끝내고 대기 중인 파일을 시작하지 않는가
+- 읽는 도중 볼륨이 분리됐다 다시 연결돼도 잘린 녹음과 영상으로 매칭하지 않고 어느 파일인지 알리는가. 원래 손상된 파일은 읽은 만큼 쓰는가
 
 ### 렌더와 데이터 안전
 
@@ -146,7 +158,8 @@ features = rng.normal(size=(6, 100)).astype(np.float32)
 
 - NumPy 배열은 `float32`, shape은 `band x frame`을 사용한다.
 - `FFmpegTools`와 `FFmpegRenderer`는 `MagicMock(spec=...)`으로 잘못된 메서드 호출을 조기에 잡는다.
-- subprocess 결과는 `CompletedProcess`로 성공·실패·stderr를 명시한다.
+- subprocess 결과는 `CompletedProcess`로 성공·실패·stderr를 명시한다. 출력을 나눠 읽거나 도중에 끝내는 동작은 `tmp_path`에 만든 대역 실행 파일로 확인한다.
+- 단위 테스트는 실행하는 컴퓨터의 저장 장치를 조회하지 않는다. `conftest.py`가 기본값을 SSD가 아닌 장치로 정하므로, 동시 디코딩을 확인할 때만 SSD로 바꾼다.
 - 파일은 `tmp_path`에 만들고 사용자 홈의 실제 미디어를 참조하지 않는다.
 - 날짜는 timezone-aware UTC를 사용한다.
 - 예외 타입뿐 아니라 운영자가 이해할 수 있는 핵심 메시지도 확인한다.

@@ -7,15 +7,18 @@ import math
 import os
 import stat
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from concurrent.futures import Executor, Future
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 
-from recordersync.matching import FeatureTimeline, FloatArray, build_multiband_features
+from recordersync.decoding import run_streaming
+from recordersync.matching import FeatureTimeline, FloatArray, MultibandFeatureBuilder
 from recordersync.models import AudioChunk, RecordingSession
 from recordersync.sessions import natural_sort_key
 
@@ -33,6 +36,10 @@ FFPROBE_TIMEOUT_SECONDS = 30.0
 FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
 FEATURE_HOP_SECONDS = 0.05
+_PCM_SAMPLE_BYTES = 4
+# FFmpeg가 입력을 끝까지 읽지 못했을 때 남기는 문구. 이때도 종료 코드는 0이다.
+_DEMUX_ERROR = "Error during demuxing"
+_SOURCE_CHECK_BYTES = 1_048_576
 
 
 class MediaError(RuntimeError):
@@ -286,11 +293,45 @@ def _is_matroska(container_format: str | None) -> bool:
     return "matroska" in (container_format or "").split(",")
 
 
+def _reads_to_end(source: BinaryIO | None) -> bool:
+    """디코딩 전에 열어 둔 파일을 지금도 끝까지 읽을 수 있는지 확인한다.
+
+    FFmpeg는 녹음이 원래 손상됐을 때도, 읽는 도중 볼륨이 분리됐을 때도 같은 문구를 남긴다. 분리된 볼륨에서 열어 둔
+    파일은 볼륨을 다시 연결해도 읽을 수 없으므로, 새로 열지 않고 이 파일을 읽어야 둘을 구분할 수 있다.
+    """
+
+    if source is None:
+        return False
+    try:
+        while source.read(_SOURCE_CHECK_BYTES):
+            pass
+    except OSError:
+        return False
+    return True
+
+
 def extract_camera_features(tools: FFmpegTools, video: VideoInfo) -> FloatArray:
     # Matroska에서 FFmpeg가 다른 기본 트랙을 고르면 그 매칭에 첫 트랙의 시작 지연을 잘못 적용하게 된다.
     if _is_matroska(video.container_format):
         return tools.extract_features(video.path, first_audio=True)
     return tools.extract_features(video.path)
+
+
+def submit_camera_audio(
+    tools: FFmpegTools, path: Path, decoder: Executor
+) -> tuple[Future[VideoInfo], Future[FloatArray | None]]:
+    """영상 정보와 카메라 오디오 특징을 decoder에 맡긴다. 카메라 오디오가 없으면 특징은 None이다.
+
+    특징은 영상 1분에 약 30KB라 매칭보다 앞서 모두 구해 두어도 메모리를 거의 쓰지 않는다.
+    """
+
+    probe = decoder.submit(tools.probe_video, path)
+
+    def extract() -> FloatArray | None:
+        video = probe.result()  # 먼저 제출해 이미 시작됐으므로 작업 스레드가 하나여도 서로 기다리지 않는다.
+        return extract_camera_features(tools, video) if video.has_audio else None
+
+    return probe, decoder.submit(extract)
 
 
 class FFmpegTools:
@@ -449,6 +490,8 @@ class FFmpegTools:
             self.ffmpeg_path,
             "-v",
             "error",
+            # 여러 FFmpeg가 터미널 입력 설정을 바꿨다 되돌리면 끝난 뒤에도 입력이 보이지 않는 상태로 남을 수 있다.
+            "-nostdin",
             "-i",
             str(path),
             *(("-map", "0:a:0") if first_audio else ()),
@@ -461,40 +504,52 @@ class FFmpegTools:
             "f32le",
             "pipe:1",
         ]
+        features = MultibandFeatureBuilder(sample_rate=FEATURE_SAMPLE_RATE)
         try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                check=False,
-                timeout=FEATURE_EXTRACTION_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise MediaError(f"Timed out extracting audio features: {path}") from exc
-        if result.returncode != 0:
-            stderr = result.stderr.decode("utf-8", errors="replace").strip()
-            raise MediaError(f"Failed to decode audio from {path}: {stderr}")
-        samples = np.frombuffer(result.stdout, dtype="<f4")
-        if samples.size == 0:
-            raise MediaError(f"Decoded audio is empty: {path}")
-        return build_multiband_features(samples, sample_rate=FEATURE_SAMPLE_RATE)
-
-    def build_session_timeline(self, session: RecordingSession) -> FeatureTimeline:
-        features: list[FloatArray] = []
-        for chunk in session.chunks:
-            extracted = self.extract_features(chunk.path)
-            expected_frames = max(1, round(chunk.duration_seconds / FEATURE_HOP_SECONDS))
-            if extracted.shape[1] < expected_frames:
-                padding = np.repeat(
-                    extracted[:, -1:],
-                    expected_frames - extracted.shape[1],
-                    axis=1,
+            source = path.open("rb")
+        except OSError:
+            source = None  # 열 수 없는 이유는 FFmpeg가 오류로 남긴다.
+        with source or nullcontext():
+            try:
+                returncode, stderr = run_streaming(
+                    command,
+                    lambda pcm: features.add(np.frombuffer(pcm, dtype="<f4")),
+                    block_bytes=features.block_samples * _PCM_SAMPLE_BYTES,
+                    timeout=FEATURE_EXTRACTION_TIMEOUT_SECONDS,
                 )
-                extracted = np.concatenate((extracted, padding), axis=1)
-            elif extracted.shape[1] > expected_frames:
-                extracted = extracted[:, :expected_frames]
-            features.append(extracted)
+            except subprocess.TimeoutExpired as exc:
+                raise MediaError(f"Timed out extracting audio features: {path}") from exc
+            if returncode == 0 and _DEMUX_ERROR in stderr and not _reads_to_end(source):
+                raise MediaError(
+                    f"Failed to decode audio from {path}: the file could not be read to the end: {stderr.strip()}"
+                )
+        if returncode != 0:
+            raise MediaError(f"Failed to decode audio from {path}: {stderr.strip()}")
+        if features.sample_count == 0:
+            raise MediaError(f"Decoded audio is empty: {path}")
+        return features.build()
+
+    def extract_chunk_features(self, chunk: AudioChunk) -> FloatArray:
+        """조각의 특징을 추출하고 프레임 수를 조각 길이에 맞춘다."""
+
+        extracted = self.extract_features(chunk.path)
+        expected_frames = max(1, round(chunk.duration_seconds / FEATURE_HOP_SECONDS))
+        if extracted.shape[1] < expected_frames:
+            padding = np.repeat(extracted[:, -1:], expected_frames - extracted.shape[1], axis=1)
+            return np.concatenate((extracted, padding), axis=1)
+        return extracted[:, :expected_frames]
+
+    def build_session_timeline(
+        self, session: RecordingSession, chunk_features: Sequence[FloatArray] | None = None
+    ) -> FeatureTimeline:
+        """조각 특징을 이어 붙인다. 미리 디코딩했으면 이 세션의 조각 순서대로 chunk_features에 넘긴다."""
+
+        if chunk_features is None:
+            chunk_features = [self.extract_chunk_features(chunk) for chunk in session.chunks]
+        if len(chunk_features) != len(session.chunks):
+            raise ValueError("chunk_features must have one feature array per session chunk")
         return FeatureTimeline(
             session_id=session.id,
-            features=np.concatenate(features, axis=1).astype(np.float32, copy=False),
+            features=np.concatenate(chunk_features, axis=1).astype(np.float32, copy=False),
             hop_seconds=FEATURE_HOP_SECONDS,
         )

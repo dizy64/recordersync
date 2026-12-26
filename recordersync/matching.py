@@ -25,6 +25,8 @@ _MIN_REFINEMENT_CORRELATION = 0.5
 _MIN_REFINEMENT_PEAK_MARGIN = 0.02
 _MIDPOINT_ALIGNMENT_TOLERANCE_SECONDS = 0.15
 _MIN_REFERENCE_ENERGY = 1e-8
+# 특징 블록 안에서 한 번에 FFT하는 프레임 수. 결과는 그대로이고 디코딩 하나가 쓰는 메모리만 줄인다.
+_FFT_BATCH_FRAMES = 512
 _MIN_CORRELATION_DENOMINATOR = 1e-8
 # 저장해 둔 spectrum의 블록 길이 상한. 블록의 1/4(50ms 간격에서 약 6분 50초)보다 긴 영상은 저장한 값을 쓰지 않는다.
 _MAX_BLOCK_FRAMES = 32_768
@@ -129,6 +131,72 @@ def _normalize_bands(features: NDArray[np.floating]) -> FloatArray:
     return normalized.astype(np.float32)
 
 
+class MultibandFeatureBuilder:
+    """PCM을 나눠 받아 서로 다른 마이크에도 비교 가능한 6대역 log-energy 특징을 만든다.
+
+    특징으로 바꾼 PCM은 버리므로 긴 녹음도 한 블록만큼의 메모리로 처리한다. PCM을 어떻게 나눠 넣어도 FFT에 넣는
+    블록이 같아 결과가 끝자리까지 같다.
+    """
+
+    def __init__(
+        self,
+        *,
+        sample_rate: int = 8_000,
+        frame_seconds: float = 0.1,
+        hop_seconds: float = 0.05,
+        block_frames: int = 4_096,
+    ) -> None:
+        if sample_rate <= 0:
+            raise ValueError("sample_rate must be > 0")
+        if frame_seconds <= 0 or hop_seconds <= 0:
+            raise ValueError("frame_seconds and hop_seconds must be > 0")
+        self._frame_size = max(2, round(sample_rate * frame_seconds))
+        self._hop_size = max(1, round(sample_rate * hop_seconds))
+        self._block_frames = block_frames
+        self.block_samples = block_frames * self._hop_size + max(0, self._frame_size - self._hop_size)
+        frequencies = np.fft.rfftfreq(self._frame_size, d=1.0 / sample_rate)
+        self._band_masks = [(frequencies >= low) & (frequencies < high) for low, high in pairwise(_BAND_EDGES_HZ)]
+        if any(not mask.any() for mask in self._band_masks):
+            raise ValueError("sample_rate is too low for configured frequency bands")
+        self._window = np.hanning(self._frame_size).astype(np.float32)
+        self.sample_count = 0
+        self._pending: FloatArray = np.empty(0, dtype=np.float32)
+        self._energies: list[FloatArray] = []
+
+    def add(self, samples: FloatArray) -> None:
+        """이어지는 PCM을 넣는다. 한 번에 `block_samples`씩 넣으면 복사가 가장 적다."""
+
+        if samples.ndim != 1:
+            raise ValueError("samples must be mono")
+        self.sample_count += samples.size
+        self._pending = np.concatenate((self._pending, samples)) if self._pending.size else samples
+        while self._pending.size >= self.block_samples:
+            self._append_energies(self._block_frames)
+
+    def build(self) -> FloatArray:
+        """남은 PCM까지 특징으로 바꾸고 대역마다 평균 0, 표준편차 1로 정규화한다."""
+
+        if self._pending.size >= self._frame_size:
+            self._append_energies(1 + (self._pending.size - self._frame_size) // self._hop_size)
+        if not self._energies:
+            raise ValueError("audio is too short to extract features")
+        return _normalize_bands(np.concatenate(self._energies, axis=1))
+
+    def _append_energies(self, frame_count: int) -> None:
+        windows = np.lib.stride_tricks.sliding_window_view(self._pending, self._frame_size)
+        starts = np.arange(frame_count) * self._hop_size
+        powers = []
+        for first in range(0, frame_count, _FFT_BATCH_FRAMES):
+            frames = windows[starts[first : first + _FFT_BATCH_FRAMES]] * self._window
+            powers.append(np.square(np.abs(np.fft.rfft(frames, axis=1))))
+        power = np.concatenate(powers)
+        energies = np.empty((len(self._band_masks), frame_count), dtype=np.float32)
+        for band_index, mask in enumerate(self._band_masks):
+            energies[band_index] = np.log1p(power[:, mask].mean(axis=1))
+        self._energies.append(energies)
+        self._pending = self._pending[frame_count * self._hop_size :]
+
+
 def build_multiband_features(
     samples: FloatArray,
     *,
@@ -137,40 +205,16 @@ def build_multiband_features(
     hop_seconds: float = 0.05,
     block_frames: int = 4_096,
 ) -> FloatArray:
-    """PCM을 서로 다른 마이크에도 비교 가능한 6대역 log-energy 특징으로 바꾼다."""
+    """PCM 전체를 한 번에 특징으로 바꾼다. 나눠 읽을 때는 `MultibandFeatureBuilder`를 쓴다."""
 
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be > 0")
-    if frame_seconds <= 0 or hop_seconds <= 0:
-        raise ValueError("frame_seconds and hop_seconds must be > 0")
-    if samples.ndim != 1:
-        raise ValueError("samples must be mono")
-
-    frame_size = max(2, round(sample_rate * frame_seconds))
-    hop_size = max(1, round(sample_rate * hop_seconds))
-    if samples.size < frame_size:
-        raise ValueError("audio is too short to extract features")
-
-    frame_count = 1 + (samples.size - frame_size) // hop_size
-    frequencies = np.fft.rfftfreq(frame_size, d=1.0 / sample_rate)
-    band_masks = [(frequencies >= low) & (frequencies < high) for low, high in pairwise(_BAND_EDGES_HZ)]
-    if any(not mask.any() for mask in band_masks):
-        raise ValueError("sample_rate is too low for configured frequency bands")
-
-    window = np.hanning(frame_size).astype(np.float32)
-    output = np.empty((len(band_masks), frame_count), dtype=np.float32)
-    all_windows = np.lib.stride_tricks.sliding_window_view(samples, frame_size)
-
-    for block_start in range(0, frame_count, block_frames):
-        block_end = min(frame_count, block_start + block_frames)
-        sample_starts = np.arange(block_start, block_end) * hop_size
-        frames = all_windows[sample_starts] * window
-        spectrum = np.fft.rfft(frames, axis=1)
-        power = np.square(np.abs(spectrum))
-        for band_index, mask in enumerate(band_masks):
-            output[band_index, block_start:block_end] = np.log1p(power[:, mask].mean(axis=1))
-
-    return _normalize_bands(output)
+    builder = MultibandFeatureBuilder(
+        sample_rate=sample_rate,
+        frame_seconds=frame_seconds,
+        hop_seconds=hop_seconds,
+        block_frames=block_frames,
+    )
+    builder.add(samples)
+    return builder.build()
 
 
 def _centered_reference(reference: FloatArray) -> tuple[NDArray[np.float64], float]:

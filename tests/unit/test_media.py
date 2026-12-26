@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
 import stat
@@ -13,6 +15,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from recordersync.matching import build_multiband_features
 from recordersync.media import (
     FFPROBE_TIMEOUT_SECONDS,
     FFmpegTools,
@@ -25,6 +28,28 @@ from recordersync.media import (
     opened_file_identity,
 )
 from recordersync.models import AudioChunk, RecordingSession
+
+
+class _FakeFFmpeg:
+    """정해 둔 PCM과 종료 코드를 돌려주고 받은 인자를 남기는 실행 파일. FFmpeg는 실행하지 않는다."""
+
+    def __init__(self, folder: Path, *, pcm: bytes, status: int = 0, stderr: str = "") -> None:
+        self._arguments = folder / "arguments"
+        (folder / "pcm").write_bytes(pcm)
+        script = folder / "ffmpeg"
+        script.write_text(
+            f"""#!/bin/sh
+printf '%s\\n' "$@" > '{self._arguments}'
+cat '{folder / "pcm"}'
+printf '%s' '{stderr}' >&2
+exit {status}
+"""
+        )
+        script.chmod(0o755)
+        self.path = str(script)
+
+    def command(self) -> list[str]:
+        return self._arguments.read_text().splitlines()
 
 
 def test_미디어_파일_탐색은_확장자와_출력_파일을_필터링한다(tmp_path: Path) -> None:
@@ -473,31 +498,95 @@ def test_영상_분석은_오디오_채널_수가_없으면_거부한다(tmp_pat
     [("clip.mov", _MATROSKA, ["0:a:0"]), ("clip.mkv", _MOV, [])],
 )
 def test_카메라_특징_추출은_실제_컨테이너가_매트로스카일_때만_첫_트랙을_지정한다(
-    name: str, container_format: str, mapping: list[str]
+    tmp_path: Path, name: str, container_format: str, mapping: list[str]
 ) -> None:
     video = VideoInfo(Path(name), 1, 1920, 1080, True, container_format=container_format)
-    pcm = np.linspace(-1, 1, 8_000, dtype="<f4").tobytes()
-    completed = CompletedProcess(["ffmpeg"], 0, stdout=pcm, stderr=b"")
-    with patch("recordersync.media.subprocess.run", return_value=completed) as run:
-        extract_camera_features(FFmpegTools(), video)
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=np.linspace(-1, 1, 8_000, dtype="<f4").tobytes())
 
-    command = run.call_args.args[0]
+    extract_camera_features(FFmpegTools(ffmpeg_path=ffmpeg.path), video)
+
+    command = ffmpeg.command()
     assert [command[i + 1] for i, arg in enumerate(command) if arg == "-map"] == mapping
 
 
-def test_특징_추출은_부동소수점_PCM을_디코딩한다() -> None:
-    samples = np.linspace(-1, 1, 8_000, dtype=np.float32)
-    completed = CompletedProcess(["ffmpeg"], 0, stdout=samples.tobytes(), stderr=b"")
+def test_특징_추출은_부동소수점_PCM을_디코딩한다(tmp_path: Path) -> None:
+    samples = np.random.default_rng(31).normal(size=8_000 * 300).astype(np.float32)
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=samples.tobytes())
+
+    result = FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("clip.mov"))
+
+    # 나눠 읽어 만든 특징이 PCM 전체를 한 번에 바꾼 특징과 끝자리까지 같아야 한다.
+    assert result.tobytes() == build_multiband_features(samples, sample_rate=8_000).tobytes()
+    assert "f32le" in ffmpeg.command()
+
+
+def test_특징_추출은_터미널_입력을_읽지_않는다(tmp_path: Path) -> None:
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=bytes(4 * 8_000))
+
+    FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("clip.mov"))
+
+    assert "-nostdin" in ffmpeg.command()
+
+
+@pytest.mark.parametrize(
+    ("pcm", "status", "error", "message"),
+    [
+        # 실패한 디코딩은 이미 받은 PCM이 짧거나 샘플 중간에서 끊겼어도 FFmpeg 오류로 보고한다.
+        (bytes(4 * 8_000), 1, MediaError, "Failed to decode audio from clip.mov: invalid data$"),
+        (bytes(5), 1, MediaError, "Failed to decode audio from clip.mov: invalid data$"),
+        (b"", 1, MediaError, "Failed to decode audio from clip.mov: invalid data$"),
+        (b"", 0, MediaError, "Decoded audio is empty: clip.mov$"),
+        (bytes(4 * 799), 0, ValueError, "audio is too short to extract features$"),
+    ],
+)
+def test_특징_추출_실패는_원인을_구분한다(
+    tmp_path: Path, pcm: bytes, status: int, error: type[Exception], message: str
+) -> None:
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=pcm, status=status, stderr="invalid data\n")
+
+    with pytest.raises(error, match=message):
+        FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("clip.mov"))
+
+
+class _LostFile(io.RawIOBase):
+    """강제로 분리된 볼륨에서 열어 둔 파일. 볼륨을 다시 연결해도 읽을 수 없다."""
+
+    def read(self, size: int = -1) -> bytes:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+_DEMUX_ERROR = "[in#0/wav @ 0x1] Error during demuxing: Input/output error\n"
+
+
+def test_읽는_도중_입력을_잃으면_FFmpeg가_성공으로_끝나도_파일_오류로_남긴다(tmp_path: Path) -> None:
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=bytes(4 * 8_000), stderr=_DEMUX_ERROR)
 
     with (
-        patch("recordersync.media.subprocess.run", return_value=completed) as run,
-        patch("recordersync.media.build_multiband_features", return_value=np.ones((6, 10))) as build,
+        patch.object(Path, "open", return_value=_LostFile()),
+        pytest.raises(MediaError, match=r"Failed to decode audio from REC001\.WAV: .*could not be read to the end"),
     ):
-        result = FFmpegTools().extract_features(Path("clip.mov"))
+        FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("REC001.WAV"))
 
-    assert result.shape == (6, 10)
-    assert "f32le" in run.call_args.args[0]
-    assert build.call_args.kwargs["sample_rate"] == 8_000
+
+def test_원래_손상된_파일은_읽기_오류가_남아도_읽은_만큼_특징을_추출한다(tmp_path: Path) -> None:
+    recording = tmp_path / "REC001.AAC"
+    recording.write_bytes(bytes(100))
+    samples = np.random.default_rng(47).normal(size=8_000).astype("<f4")
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=samples.tobytes(), stderr=_DEMUX_ERROR)
+
+    features = FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(recording)
+
+    assert features.tobytes() == build_multiband_features(samples).tobytes()
+
+
+def test_특징_추출은_제한_시간을_넘기면_미디어_오류를_발생시킨다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("recordersync.media.FEATURE_EXTRACTION_TIMEOUT_SECONDS", 0.0)
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=bytes(4 * 8_000))
+
+    with pytest.raises(MediaError, match=r"Timed out extracting audio features: clip\.mov"):
+        FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("clip.mov"))
 
 
 def test_미디어_분석_실패는_명령을_가리고_미디어_오류를_발생시킨다() -> None:
@@ -527,6 +616,15 @@ def test_세션_타임라인_생성은_청크_특징을_이어붙인다() -> Non
 
     assert timeline.features.shape == (6, 15)
     assert timeline.hop_seconds == pytest.approx(0.05)
+
+
+@pytest.mark.parametrize("feature_count", [0, 1, 3])
+def test_세션_타임라인_생성은_조각_수와_다른_특징을_거부한다(feature_count: int) -> None:
+    chunks = tuple(AudioChunk(Path(name), 0.5, 48_000, 2, "pcm_f32le", None) for name in ("a.wav", "b.wav"))
+    chunk_features = [np.ones((6, 10), dtype=np.float32)] * feature_count
+
+    with pytest.raises(ValueError, match="one feature array per session chunk"):
+        FFmpegTools().build_session_timeline(RecordingSession("session-001", chunks), chunk_features)
 
 
 def test_세션_타임라인_생성은_논리_오프셋_보존을_위해_각_청크를_채운다() -> None:

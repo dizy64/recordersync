@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tracemalloc
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ import recordersync.matching as matching_module
 from recordersync.matching import (
     FeatureTimeline,
     MatchOptions,
+    MultibandFeatureBuilder,
     SessionMatcher,
     build_multiband_features,
     match_video_features,
@@ -522,3 +524,43 @@ def test_저장한_값으로_구한_상관_범위는_세션_전체_FFT의_값을
     curve = matching_module._correlation_curve(session_features[0], video)
     assert np.all((lowest <= curve) & (curve <= highest))
     assert np.count_nonzero(curve) > 0
+
+
+@pytest.mark.parametrize("frame_count", [1, 2, 4_096, 4_097, 8_193])
+@pytest.mark.parametrize("piece_size", [40_000, 4_096 * 400, 4_096 * 400 + 400])
+def test_PCM을_나눠_넣어도_특징이_끝자리까지_같다(frame_count: int, piece_size: int) -> None:
+    # 특징은 4,096프레임 블록으로 계산한다. 블록이 딱 맞거나 마지막 블록이 한 프레임인 길이를 포함한다.
+    sample_count = 400 * frame_count + 400
+    samples = np.random.default_rng(37).normal(size=sample_count).astype(np.float32)
+    builder = MultibandFeatureBuilder()
+
+    for start in range(0, sample_count, piece_size):
+        builder.add(samples[start : start + piece_size])
+
+    assert builder.build().tobytes() == build_multiband_features(samples).tobytes()
+
+
+@pytest.mark.parametrize("frame_count", [512, 513, 4_096 + 513])
+def test_블록을_나눠_FFT해도_특징이_끝자리까지_같다(frame_count: int) -> None:
+    samples = np.random.default_rng(43).normal(size=400 * frame_count + 400).astype(np.float32)
+
+    with patch.object(matching_module, "_FFT_BATCH_FRAMES", 4_096):
+        whole_block = build_multiband_features(samples)
+
+    assert build_multiband_features(samples).tobytes() == whole_block.tobytes()
+
+
+def test_PCM을_나눠_넣으면_녹음_길이와_관계없이_작업_메모리가_작다() -> None:
+    # 여러 파일을 동시에 디코딩하므로 특징 계산 하나가 쓰는 메모리가 그 수만큼 늘어난다.
+    builder = MultibandFeatureBuilder()
+    piece = np.random.default_rng(41).normal(size=builder.block_samples).astype(np.float32)
+
+    tracemalloc.start()
+    try:
+        for _ in range(20):
+            builder.add(piece)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak_bytes < 40 * 2**20
