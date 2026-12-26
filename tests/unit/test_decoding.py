@@ -374,11 +374,18 @@ def test_명령_실행은_중단을_확인하며_기다려도_출력을_잃지_�
     assert result.stderr == ("e" * 100_000 + "\n") * 3
 
 
-def test_명령_실행은_제한_시간을_넘기면_명령을_끝낸다() -> None:
+@pytest.mark.parametrize(
+    "run",
+    [
+        partial(decoding.run_command, timeout=0.2),
+        partial(run_streaming, on_output=bytes, block_bytes=1, timeout=0.2),
+    ],
+)
+def test_명령_실행은_제한_시간을_넘기면_명령을_끝낸다(run: Callable[[list[str]], object]) -> None:
     started_at = time.monotonic()
 
     with pytest.raises(subprocess.TimeoutExpired):
-        run_streaming([sys.executable, "-c", "import time; time.sleep(60)"], bytes, block_bytes=1, timeout=0.2)
+        run([sys.executable, "-c", "import time; time.sleep(60)"])
 
     assert time.monotonic() - started_at < 30
 

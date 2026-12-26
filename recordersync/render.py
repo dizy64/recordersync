@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -97,6 +99,10 @@ ENCODE_VIDEO_PROCESSING = VideoProcessingDecision(
 
 _MIX_AUDIO_FILTER = "[camera][external]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"
 
+# 녹음은 필요한 위치보다 이만큼 이상 앞에서 탐색해 읽고 필터에서 버린다. MP3·AAC는 탐색 직후 첫 프레임에 앞
+# 프레임의 정보가 없고, HE-AAC는 고역·stereo 정보가 다음 헤더부터 돌아온다. 합성 HE-AAC v2에서 2초가 필요했다.
+_SEEK_PREROLL_SECONDS = 3.0
+
 
 @dataclass(frozen=True, slots=True)
 class RenderSegment:
@@ -142,6 +148,27 @@ class _ExternalPlacement:
     @property
     def output_end_seconds(self) -> float:
         return self.output_start_seconds + self.duration_seconds
+
+    @property
+    def _decode_start_seconds(self) -> int:
+        # FFmpeg 9.0 이하의 concat demuxer는 샘플 시각과 마이크로초 사이의 반올림 오차가 생기는 위치로 탐색하지
+        # 못하고 처음부터 디코딩한다. 정수 초는 첫 조각에서 오차가 없고, 뒤 조각은 앞 조각들의 길이에 따라 남는다.
+        return max(0, math.floor(self.seek_seconds - _SEEK_PREROLL_SECONDS))
+
+    def input_arguments(self, manifest_path: Path) -> list[str]:
+        """예열 위치부터 녹음을 읽는 입력 인자. 읽은 입력에는 preroll_filter를 가장 먼저 적용한다."""
+
+        start = self._decode_start_seconds
+        # concat 입력의 `-ss 0`은 MP3 첫 프레임을 버리고 -xerror 분석을 실패시키므로 맨 앞은 탐색하지 않는다.
+        seek = ["-ss", str(start)] if start > 0 else []
+        return [*seek, "-f", "concat", "-safe", "0", "-i", str(manifest_path)]
+
+    @property
+    def preroll_filter(self) -> str:
+        preroll_seconds = self.seek_seconds - self._decode_start_seconds
+        if preroll_seconds <= 0:
+            return ""
+        return f"atrim=start={format_ffmpeg_number(preroll_seconds)},asetpts=PTS-STARTPTS,"
 
 
 def _place_external(segment: RenderSegment, audio_start_seconds: float) -> _ExternalPlacement:
@@ -243,6 +270,14 @@ class RenderPlan:
         self._validate_recording_ranges()
 
     def _validate_recording_ranges(self) -> None:
+        for placement, read_seconds in self.recording_reads:
+            if placement.seek_seconds + read_seconds > placement.segment.session.duration_seconds + 1e-6:
+                raise ValueError("render segment exceeds recording session duration")
+
+    @property
+    def recording_reads(self) -> tuple[tuple[_ExternalPlacement, float], ...]:
+        """배치마다 출력에 쓰는 녹음 길이. 녹음 시간축의 초 단위다."""
+
         # 전체 일치 구간 길이는 영상 컨테이너 길이다. 카메라 오디오가 늦게 시작하면 구간이 시작 차이만큼 늦게
         # 놓여 영상 끝 뒤로 밀린 부분(최대 시작 차이)은 출력에서 잘리므로 그 녹음은 요구하지 않는다. 앞당겨 읽는
         # 위치와 앞 무음은 배치에 이미 반영되어 있다. 시작 차이가 0이면 구간 그대로의 녹음 범위를 요구한다.
@@ -251,13 +286,13 @@ class RenderPlan:
         audio_start = self.video.audio_start_seconds
         placements = self.external_placements
         last_index = len(placements) - 1
+        reads: list[tuple[_ExternalPlacement, float]] = []
         for index, placement in enumerate(placements):
             overflow_seconds = max(0.0, placement.output_end_seconds - self.video.duration_seconds)
             unread_seconds = min(audio_start, overflow_seconds) if index == last_index else 0.0
             read_seconds = placement.duration_seconds - placement.lead_silence_seconds - unread_seconds
-            recording_end = placement.seek_seconds + read_seconds * placement.segment.tempo_ratio
-            if recording_end > placement.segment.session.duration_seconds + 1e-6:
-                raise ValueError("render segment exceeds recording session duration")
+            reads.append((placement, read_seconds * placement.segment.tempo_ratio))
+        return tuple(reads)
 
     def _validate_video_processing(self) -> None:
         if self.video_processing.method is None:
@@ -292,9 +327,16 @@ def _escape_concat_path(path: Path) -> str:
 
 
 def build_concat_manifest(session: RecordingSession) -> str:
-    """FFmpeg concat demuxer용 안전한 파일 목록 문자열."""
+    """FFmpeg concat demuxer용 안전한 파일 목록 문자열.
 
-    return "\n".join(f"file '{_escape_concat_path(chunk.path.resolve())}'" for chunk in session.chunks) + "\n"
+    조각 길이가 하나라도 없으면 concat demuxer가 탐색을 거부해 `-ss`가 녹음을 처음부터 디코딩한다. 특징 타임라인과
+    같은 길이를 적어 매칭 위치와 읽는 위치도 일치시킨다.
+    """
+
+    return "".join(
+        f"file '{_escape_concat_path(chunk.path.resolve())}'\nduration {chunk.duration_seconds:.6f}\n"
+        for chunk in session.chunks
+    )
 
 
 def validate_output_affix(value: str) -> str:
@@ -672,7 +714,7 @@ class FFmpegCommandBuilder:
                 include_component_volume=True,
                 lead_silence_seconds=placements[0].lead_silence_seconds,
             )
-            filters.append(f"[1:a:0]{external_chain}[external]")
+            filters.append(f"[1:a:0]{placements[0].preroll_filter}{external_chain}[external]")
             audio_label = "[external]"
             if plan.mode is RenderMode.MIX:
                 filters.extend(
@@ -702,18 +744,7 @@ class FFmpegCommandBuilder:
         ]
         input_placements = placements if plan.mode is RenderMode.FALLBACK else placements[:1]
         for placement in input_placements:
-            command.extend(
-                [
-                    "-ss",
-                    format_ffmpeg_number(placement.seek_seconds),
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(self._manifest_path(manifest_paths, placement.segment.session.id)),
-                ]
-            )
+            command.extend(placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)))
         command.extend(
             [
                 "-filter_complex",
@@ -785,25 +816,14 @@ class FFmpegCommandBuilder:
         ]
         if plan.mode is RenderMode.MIX:
             command.extend(("-i", str(plan.video.path)))
-        command.extend(
-            [
-                "-ss",
-                format_ffmpeg_number(placement.seek_seconds),
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(self._manifest_path(manifest_paths, placement.segment.session.id)),
-            ]
-        )
+        command.extend(placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)))
         external_input = 1 if plan.mode is RenderMode.MIX else 0
         external_chain = self._external_audio_chain(
             plan,
             include_component_volume=plan.mode is RenderMode.MIX,
             lead_silence_seconds=placement.lead_silence_seconds,
         )
-        analysis_filters = [f"[{external_input}:a:0]{external_chain}[external]"]
+        analysis_filters = [f"[{external_input}:a:0]{placement.preroll_filter}{external_chain}[external]"]
         measured_input = "[external]"
         if plan.mode is RenderMode.MIX:
             analysis_filters.extend(
@@ -845,6 +865,37 @@ class FFmpegCommandBuilder:
             "0:a:0",
             "-af",
             "aformat=sample_fmts=fltp,ebur128=peak=sample+true:framelog=quiet",
+            "-f",
+            "null",
+            "-",
+        ]
+
+    def build_recording_check(
+        self,
+        placement: _ExternalPlacement,
+        read_seconds: float,
+        manifest_paths: Path | Mapping[str, Path],
+    ) -> list[str]:
+        """렌더가 읽은 녹음 구간을 다시 디코딩하고 실제로 읽은 길이를 `-progress`로 출력한다.
+
+        렌더와 같은 위치부터 읽는다. 탐색 위치가 다르면 렌더가 지나지 않은 조각의 손상까지 만날 수 있다.
+        """
+
+        preroll_filter = placement.preroll_filter.removesuffix(",")
+        return [
+            self.ffmpeg_path,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostats",
+            "-progress",
+            "pipe:1",
+            *placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)),
+            "-map",
+            "0:a:0",
+            *(["-af", preroll_filter] if preroll_filter else []),
+            "-t",
+            format_ffmpeg_number(read_seconds + _RECORDING_CHECK_LOOKAHEAD_SECONDS),
             "-f",
             "null",
             "-",
@@ -905,7 +956,8 @@ class FFmpegCommandBuilder:
                 f"{delay_filter(placement.lead_silence_seconds)}," if placement.lead_silence_seconds > 0 else ""
             )
             filters.append(
-                f"[{segment_index}:a:0]volume={format_ffmpeg_number(plan.external_audio_volume)},"
+                f"[{segment_index}:a:0]{placement.preroll_filter}"
+                f"volume={format_ffmpeg_number(plan.external_audio_volume)},"
                 "aresample=48000,aformat=channel_layouts=stereo,"
                 f"atempo={format_ffmpeg_number(placement.segment.tempo_ratio)},"
                 f"{lead_filter}"
@@ -1086,6 +1138,34 @@ def _publish_new_output(temp_output: Path, output_path: Path) -> None:
         raise
 
 
+# 렌더의 0번 입력은 카메라이고 나머지 입력만 concat demuxer로 읽으므로, 이 문맥의 오류는 모두 녹음 읽기 오류다. 오류
+# 문구는 원인과 FFmpeg 버전마다 달라 보지 않는다. 그룹은 녹음 입력의 번호이며, FFmpeg 8이 번호 없이 남기는 조각 열기
+# 실패에서는 비어 있다.
+_RECORDING_ERROR_LINE = re.compile(r"^\[(?:in#([1-9]\d*)|in#0/concat|concat)[/ ]", re.MULTILINE)
+# FFmpeg는 패킷을 미리 읽어 영상이 끝난 뒤의 녹음 오류도 만난다. 다시 읽을 때 이만큼 더 읽어 그런 오류인지 구분한다.
+_RECORDING_CHECK_LOOKAHEAD_SECONDS = 10.0
+# 녹음 시작 위치와 resampling의 반올림 오차. 어떤 형식의 한 프레임보다도 짧다.
+_RECORDING_CHECK_TOLERANCE_SECONDS = 0.005
+_RECORDING_CHECK_TIMEOUT_SECONDS = 600.0
+_ADTS_HEADER_BYTES = 7
+
+
+def _is_readable(path: Path) -> bool:
+    try:
+        with path.open("rb") as file:
+            file.read(1)
+    except OSError:
+        return False
+    return True
+
+
+def _progress_seconds(progress: str) -> float:
+    """`-progress` 출력의 마지막 재생 위치. 출력한 소리가 없으면 0이다."""
+
+    positions: list[str] = re.findall(r"^out_time_us=(-?\d+)$", progress, re.MULTILINE)
+    return int(positions[-1]) / 1_000_000 if positions else 0.0
+
+
 class FFmpegRenderer:
     """임시 출력 후 원자적 교체와 libx265 폴백을 수행한다."""
 
@@ -1098,11 +1178,102 @@ class FFmpegRenderer:
         self.audio_analyzer = audio_analyzer or FFmpegAudioAnalyzer(self.command_builder)
 
     @staticmethod
-    def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
-        return run_command(command)
+    def _run(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+        return run_command(command, timeout=timeout)
 
     def render(self, plan: RenderPlan) -> Path:
         return self.render_with_report(plan).output_path
+
+    def _raise_for_unread_recording(
+        self,
+        plan: RenderPlan,
+        manifest_paths: Mapping[str, Path],
+        result: subprocess.CompletedProcess[str],
+    ) -> None:
+        """녹음을 읽다 실패해 소리가 빠진 렌더를 실패로 처리한다.
+
+        FFmpeg는 입력을 읽다 실패해도 그 입력이 끝난 것으로 보고 종료 코드 0을 내며, 남은 구간은 `apad`가 무음으로
+        채운다. `-xerror`는 소리를 잃지 않는 디코딩 오류와 카메라의 오류까지 실패로 만들어 렌더에 쓰지 않는다.
+        """
+
+        stderr = result.stderr.strip()
+        failed_inputs = set(_RECORDING_ERROR_LINE.findall(stderr))
+        if failed_inputs:
+            unread = self._recording_audio_is_missing(plan, manifest_paths, failed_inputs)
+        else:
+            # 오류 문맥의 이름이 바뀐 FFmpeg에서도 볼륨이 분리된 녹음을 성공으로 남기지 않는다.
+            chunks = (chunk for segment in plan.resolved_segments for chunk in segment.session.chunks)
+            unread = result.returncode == 0 and bool(stderr) and not all(_is_readable(chunk.path) for chunk in chunks)
+        if unread:
+            raise RenderError(f"Recorder audio could not be read to the end: {stderr}")
+
+    def _recording_audio_is_missing(
+        self,
+        plan: RenderPlan,
+        manifest_paths: Mapping[str, Path],
+        failed_inputs: set[str],
+    ) -> bool:
+        """읽기 오류가 난 렌더의 녹음을 다시 읽어, 필요한 소리가 빠졌는지 확인한다.
+
+        렌더의 N번 입력은 N번째 배치다. 번호가 없는 오류는 어느 배치의 것인지 알 수 없어 모든 배치를 확인한다.
+        """
+
+        error_repeated = False
+        for number, (placement, read_seconds) in enumerate(plan.recording_reads, start=1):
+            input_failed = str(number) in failed_inputs
+            if not input_failed and "" not in failed_inputs:
+                continue
+            command = self.command_builder.build_recording_check(placement, read_seconds, manifest_paths)
+            try:
+                check = self._run(command, timeout=_RECORDING_CHECK_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                return True
+            if check.returncode == 0 and _RECORDING_ERROR_LINE.search(check.stderr) is None:
+                # 다시 읽을 때 나지 않는 오류는 볼륨이 잠시 끊겼다 돌아온 것이다. 렌더에서 어디까지 읽었는지 알 수 없다.
+                if input_failed:
+                    return True
+                continue
+            error_repeated = True
+            missing_seconds = read_seconds - _progress_seconds(check.stdout)
+            if missing_seconds > _RECORDING_CHECK_TOLERANCE_SECONDS and not self._ends_with_partial_adts_header(
+                placement.segment.session, manifest_paths
+            ):
+                return True
+        # 번호 없는 오류가 어느 배치에서도 다시 나지 않으면 마찬가지로 잠시 끊긴 것이다.
+        return not error_repeated
+
+    def _ends_with_partial_adts_header(self, session: RecordingSession, manifest_paths: Mapping[str, Path]) -> bool:
+        """마지막 조각을 끝까지 읽은 뒤 ADTS 프레임 머리보다 짧은 조각만 남았는지 확인한다.
+
+        FFmpeg는 이 조각을 파일 끝이 아니라 읽기 오류로 처리하지만 잃은 소리는 없다. ADTS 길이는 추정값이라 이때 읽은
+        길이가 계획보다 짧을 수 있다.
+        """
+
+        last = session.chunks[-1]
+        if last.codec != "aac":
+            return False
+        command = [
+            self.audio_analyzer.ffprobe_path,
+            "-v",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=size,pos",
+            "-of",
+            "csv=p=0",
+            str(manifest_paths[session.id]),
+        ]
+        try:
+            last_packet = self._run(command, timeout=_RECORDING_CHECK_TIMEOUT_SECONDS).stdout.split()[-1]
+            read_bytes = sum(int(value) for value in last_packet.split(","))
+            return 0 < last.path.stat().st_size - read_bytes < _ADTS_HEADER_BYTES
+        except IndexError, ValueError, OSError, subprocess.TimeoutExpired:
+            return False
 
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
         sources = SourceMediaIndex.from_paths(
@@ -1164,6 +1335,8 @@ class FFmpegRenderer:
 
                 try:
                     primary = self._run(self.command_builder.build(effective_plan, manifest_paths))
+                    # 녹음을 읽지 못한 실패는 다시 인코딩해도 같으므로 libx265로 넘기지 않는다.
+                    self._raise_for_unread_recording(effective_plan, manifest_paths, primary)
                     if primary.returncode != 0:
                         temp_output.unlink(missing_ok=True)
                         if effective_plan.video_processing.method is VideoMethod.COPY:
@@ -1176,6 +1349,7 @@ class FFmpegRenderer:
                                 software_fallback=True,
                             )
                         )
+                        self._raise_for_unread_recording(effective_plan, manifest_paths, software)
                         if software.returncode != 0:
                             raise RenderError(
                                 f"FFmpeg render failed with VideoToolbox and libx265: {software.stderr.strip()}"

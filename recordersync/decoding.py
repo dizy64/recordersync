@@ -115,12 +115,14 @@ def require_complete_input(stderr: str) -> None:
         raise InputLostError(stderr.strip())
 
 
-def run_command(command: list[str]) -> subprocess.CompletedProcess[str]:
+def run_command(command: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     """명령이 끝나기를 기다려 종료 코드와 출력을 반환한다.
 
-    작업 풀이 중단되면 명령을 끝내고 `CancelledError`를 낸다. 작업 풀에서는 입력이 끊긴 결과도 반환하지 않는다.
+    시간을 넘기면 `subprocess.TimeoutExpired`, 작업 풀이 중단되면 `CancelledError`를 내며 어느 쪽이든 명령을 끝낸다.
+    작업 풀에서는 입력이 끊긴 결과도 반환하지 않는다.
     """
 
+    started_at = time.monotonic()
     with subprocess.Popen(
         command, stdin=_NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     ) as process:
@@ -129,6 +131,8 @@ def run_command(command: list[str]) -> subprocess.CompletedProcess[str]:
                 try:
                     stdout, stderr = process.communicate(timeout=_STOP_CHECK_SECONDS)
                 except subprocess.TimeoutExpired:
+                    if timeout is not None and time.monotonic() - started_at > timeout:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
                     continue  # 읽은 출력은 process에 남아 있어 다시 기다려도 잃지 않는다.
                 require_complete_input(stderr)
                 return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)

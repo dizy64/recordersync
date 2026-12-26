@@ -209,9 +209,9 @@ def test_자동_mix_분석_명령은_두_입력을_float로_분리_측정하고_
     assert "ebur128=peak=sample+true:framelog=quiet" in camera_joined
     assert camera[camera.index("-ac") + 1] == "2"
     assert external[external.index("-ac") + 1] == "1"
-    assert external[external.index("-ss") + 1] == "3"
+    assert "-ss" not in external
     assert external[external.index("-f") + 1] == "concat"
-    assert "atempo=1.001" in external_joined
+    assert "[0:a:0]atrim=start=3,asetpts=PTS-STARTPTS,atempo=1.001" in external_joined
     assert "pan=stereo|c0=c0|c1=c0" in external_joined
     assert "pan=stereo|c0=c0|c1=c0" not in camera_joined
     assert "highpass" not in external_joined
@@ -222,18 +222,18 @@ def test_자동_mix_분석_명령은_두_입력을_float로_분리_측정하고_
 
 
 @pytest.mark.parametrize(
-    ("external_start_seconds", "tempo_ratio", "seek", "lead_silence"),
+    ("external_start_seconds", "tempo_ratio", "cut", "lead_silence"),
     [
         # 카메라 오디오가 0.5초 늦게 시작하면 렌더는 녹음을 0.5초 분량 앞에서부터 읽는다.
-        (3.0, 1.001, "2.4995", None),
+        (3.0, 1.001, "atrim=start=2.4995,asetpts=PTS-STARTPTS,", None),
         # 앞당길 녹음이 0.25초뿐이면 렌더는 녹음 0초부터 읽고 모자란 0.25초를 무음으로 둔다.
-        (0.25, 1.0, "0", "adelay=delays=250:all=1,asetpts=N/SR/TB"),
+        (0.25, 1.0, "", "adelay=delays=250:all=1,asetpts=N/SR/TB"),
     ],
 )
 def test_자동_mix_외부_분석은_렌더와_같은_녹음_구간을_측정한다(
     external_start_seconds: float,
     tempo_ratio: float,
-    seek: str,
+    cut: str,
     lead_silence: str | None,
 ) -> None:
     plan = replace(
@@ -245,7 +245,8 @@ def test_자동_mix_외부_분석은_렌더와_같은_녹음_구간을_측정한
     command = FFmpegMixAnalyzer().build_command(plan, Path("concat.txt"), MixSource.EXTERNAL)
     joined = " ".join(command)
 
-    assert command[command.index("-ss") + 1] == seek
+    assert "-ss" not in command
+    assert f"[0:a:0]{cut}atempo=" in joined
     if lead_silence is None:
         assert "adelay" not in joined
     else:
