@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
 import time
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,41 +12,12 @@ from recordersync.api import discover_sessions, match_videos
 from recordersync.media import FFmpegTools, MediaError
 from recordersync.models import MatchStatus
 
-from .conftest import run_command
+from .conftest import DiskImageVolume, run_command
 
-pytestmark = [
-    pytest.mark.e2e,
-    pytest.mark.skipif(shutil.which("hdiutil") is None, reason="디스크 이미지를 만드는 hdiutil이 필요합니다"),
-]
+pytestmark = pytest.mark.e2e
 
 
-class _Volume:
-    """테스트가 직접 만들고 지우는 디스크 이미지."""
-
-    def __init__(self, root: Path) -> None:
-        self.path = root / "volume"
-        self._image = root / "volume.dmg"
-        run_command(["hdiutil", "create", "-size", "40m", "-fs", "APFS", "-volname", "RSE2E", str(self._image)])
-        self.attach()
-
-    def attach(self) -> None:
-        run_command(["hdiutil", "attach", str(self._image), "-nobrowse", "-mountpoint", str(self.path)])
-
-    def detach(self) -> None:
-        run_command(["hdiutil", "detach", "-force", str(self.path)])
-
-
-@pytest.fixture
-def volume(tmp_path: Path) -> Iterator[_Volume]:
-    volume = _Volume(tmp_path)
-    try:
-        yield volume
-    finally:
-        if volume.path.is_mount():
-            volume.detach()
-
-
-def _slow_tools(root: Path, volume: _Volume) -> FFmpegTools:
+def _slow_tools(root: Path, volume: DiskImageVolume) -> FFmpegTools:
     """볼륨의 파일만 재생 속도로 천천히 읽는 FFmpeg. 읽기 시작하면 `started`를 남긴다."""
 
     script = root / "slow-ffmpeg"
@@ -64,7 +33,7 @@ esac
     return FFmpegTools(ffmpeg_path=str(script))
 
 
-def _reconnect_while_decoding(root: Path, volume: _Volume) -> None:
+def _reconnect_while_decoding(root: Path, volume: DiskImageVolume) -> None:
     deadline = time.monotonic() + 30
     while not (root / "started").exists():
         assert time.monotonic() < deadline, "볼륨의 파일을 디코딩하지 않음"
@@ -87,7 +56,9 @@ def _write_video(path: Path, recording: Path, start: int, duration: int) -> None
     run_command(["ffmpeg", "-v", "error", *inputs, *codecs, str(path)])
 
 
-def test_녹음을_읽는_도중_볼륨이_끊겼다_돌아오면_잘린_녹음으로_매칭하지_않는다(tmp_path: Path, volume: _Volume) -> None:
+def test_녹음을_읽는_도중_볼륨이_끊겼다_돌아오면_잘린_녹음으로_매칭하지_않는다(
+    tmp_path: Path, volume: DiskImageVolume
+) -> None:
     recording = volume.path / "audio" / "REC_001.wav"
     _write_recording(recording)
     video = tmp_path / "clip.mov"
@@ -102,7 +73,9 @@ def test_녹음을_읽는_도중_볼륨이_끊겼다_돌아오면_잘린_녹음�
             matching.result()
 
 
-def test_영상을_읽는_도중_볼륨이_끊겼다_돌아오면_그_영상만_오류로_남긴다(tmp_path: Path, volume: _Volume) -> None:
+def test_영상을_읽는_도중_볼륨이_끊겼다_돌아오면_그_영상만_오류로_남긴다(
+    tmp_path: Path, volume: DiskImageVolume
+) -> None:
     recording = tmp_path / "audio" / "REC_001.wav"
     _write_recording(recording)
     lost, kept = volume.path / "lost.mov", tmp_path / "kept.mov"

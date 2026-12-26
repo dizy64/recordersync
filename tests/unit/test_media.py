@@ -25,7 +25,9 @@ from recordersync.media import (
     discover_video_files,
     extract_camera_features,
     is_source_media_file,
+    is_still_readable,
     opened_file_identity,
+    reads_to_end,
 )
 from recordersync.models import AudioChunk, RecordingSession
 
@@ -703,3 +705,18 @@ def test_열린_파일_식별자는_FIFO를_열지_않는다(tmp_path: Path) -> 
         identity = opened_file_identity(fifo)
 
     assert identity == (fifo.stat().st_dev, fifo.stat().st_ino)
+
+
+def test_열어_둔_파일은_끝까지_읽혀야_온전하다고_본다(tmp_path: Path) -> None:
+    video = tmp_path / "clip.mov"
+    video.write_bytes(b"camera" * 1_000_000)
+
+    with video.open("rb") as source:
+        assert is_still_readable(source)
+        assert reads_to_end(source)
+    assert not reads_to_end(_LostFile())
+    assert not reads_to_end(None)
+
+
+def test_열어_둔_파일의_볼륨이_분리되면_더_읽을_수_없다고_본다() -> None:
+    assert not is_still_readable(_LostFile())

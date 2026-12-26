@@ -2127,10 +2127,19 @@ def test_렌더러는_녹음_읽기_오류가_없으면_녹음을_다시_읽지_
     recording = tmp_path / "REC.wav"
     recording.write_bytes(b"audio")
     session = RecordingSession("session-001", (AudioChunk(recording, 60, 48_000, 2, "pcm_s16le", None),))
-    plan = RenderPlan(_video(), session, tmp_path / "clip.mp4", 0, 1)
+    video = tmp_path / "clip.mov"
+    video.write_bytes(b"camera")
+    plan = RenderPlan(replace(_video(), path=video), session, tmp_path / "clip.mp4", 0, 1)
     reads = _RecordingReads(render_stderr=stderr)
 
-    assert _render_with(reads, plan).read_bytes() == b"rendered"
+    def run(command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if "concat" not in command:  # 카메라 입력만 다시 읽는 확인
+            return CompletedProcess(command, 0, "", stderr)
+        return reads(command, timeout)
+
+    renderer = FFmpegRenderer()
+    with patch.object(renderer, "_run", side_effect=run):
+        assert renderer.render(plan).read_bytes() == b"rendered"
 
     assert reads.reread_commands == []
 
@@ -2185,3 +2194,185 @@ def test_ADTS_녹음_끝에_프레임_머리_일부만_남은_오류는_성공�
     else:
         with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
             _render_with(reads, RenderPlan(_video(), session, output, 30, 1))
+
+
+_CAMERA_READ_ERROR = "[in#0/mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] Error during demuxing: Input/output error"
+_UNREAD_VIDEO = "Source video could not be read to the end"
+
+
+class _CameraReads:
+    """카메라 입력의 오류를 남긴 렌더와, 카메라 입력만 다시 읽은 결과를 돌려주는 FFmpeg 대역."""
+
+    def __init__(
+        self,
+        *,
+        render_stderr: str = _CAMERA_READ_ERROR,
+        render_returncode: int = 0,
+        reread_stderr: str = _CAMERA_READ_ERROR,
+        reread_returncode: int = 0,
+    ) -> None:
+        self.render_result = (render_returncode, render_stderr)
+        self.reread_result = (reread_returncode, reread_stderr)
+        self.renders: list[list[str]] = []
+        self.rereads: list[list[str]] = []
+
+    def __call__(self, command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        is_render = command[-1].endswith(".mp4")
+        if is_render:
+            Path(command[-1]).write_bytes(b"rendered")
+        (self.renders if is_render else self.rereads).append(command)
+        returncode, stderr = self.render_result if is_render else self.reread_result
+        return CompletedProcess(command, returncode, "", stderr)
+
+
+def _source_plan(tmp_path: Path, *, copy: bool = True) -> RenderPlan:
+    """실제로 열 수 있는 원본 영상과 녹음의 렌더 계획."""
+
+    source = tmp_path / "source" / "clip.mov"
+    source.parent.mkdir()
+    source.write_bytes(b"camera")
+    recording = source.with_name("REC.wav")
+    recording.write_bytes(b"recording")
+    video = _copyable_video(path=source)
+    session = replace(_session(), chunks=(AudioChunk(recording, 60, 48_000, 2, "pcm_s16le", None),))
+    mode = VideoMode.AUTO if copy else VideoMode.ENCODE
+    return build_render_plan(_matched(video), video, session, tmp_path / "replace", overwrite=True, video_mode=mode)
+
+
+@pytest.mark.parametrize("copy", [pytest.param(True, id="copy"), pytest.param(False, id="encode")])
+def test_렌더러는_열어_둔_원본_영상을_끝까지_읽을_수_없으면_결과를_공개하지_않는다(tmp_path: Path, copy: bool) -> None:
+    # 볼륨이 분리되면 다시 연결돼도 열어 둔 파일은 읽을 수 없다. FFmpeg는 거기서 영상이 끝난 것으로 보고 0으로 끝난다.
+    plan = _source_plan(tmp_path, copy=copy)
+    plan.output_path.parent.mkdir()
+    plan.output_path.write_bytes(b"original")
+    reads = _CameraReads()
+
+    with (
+        patch("recordersync.render.reads_to_end", return_value=False),
+        pytest.raises(RenderError, match=_UNREAD_VIDEO),
+    ):
+        _render_with(reads, plan)
+
+    assert len(reads.renders) == 1
+    assert plan.output_path.read_bytes() == b"original"
+    assert list(plan.output_path.parent.iterdir()) == [plan.output_path]
+
+
+def test_렌더러는_다시_읽을_때_나지_않는_카메라_오류를_읽기_실패로_본다(tmp_path: Path) -> None:
+    plan = _source_plan(tmp_path)
+
+    with pytest.raises(RenderError, match=_UNREAD_VIDEO):
+        _render_with(_CameraReads(reread_stderr=""), plan)
+
+    assert list(plan.output_path.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [
+        pytest.param(0, _CAMERA_READ_ERROR, id="same-error"),
+        pytest.param(1, "[null @ 0x1] cannot reread", id="unknown-failure"),
+    ],
+)
+def test_렌더러는_다시_읽어도_오류가_나는_손상된_영상을_지금처럼_렌더한다(
+    tmp_path: Path, returncode: int, stderr: str
+) -> None:
+    plan = _source_plan(tmp_path)
+    reads = _CameraReads(reread_returncode=returncode, reread_stderr=stderr)
+
+    assert _render_with(reads, plan).read_bytes() == b"rendered"
+
+    assert len(reads.rereads) == 1
+
+
+@pytest.mark.parametrize("mode", RenderMode)
+def test_렌더러는_카메라_오류를_확인할_때_렌더가_읽은_스트림만_같은_입력으로_다시_읽는다(
+    tmp_path: Path, mode: RenderMode
+) -> None:
+    plan = replace(_source_plan(tmp_path), mode=mode)
+    reads = _CameraReads()
+
+    _render_with(reads, plan)
+
+    [render], [reread] = reads.renders, reads.rereads
+    camera_input = render[render.index("-fflags") : render.index("-i") + 2]
+    mapped = [reread[index + 1] for index, argument in enumerate(reread) if argument == "-map"]
+    assert reread[reread.index("-fflags") : reread.index("-i") + 2] == camera_input
+    assert mapped == (["0:v:0"] if mode is RenderMode.REPLACE else ["0:v:0", "0:a:0"])
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param("", id="clean"),
+        pytest.param("[vist#0:0/h264 @ 0x1] [dec:h264 @ 0x2] Error submitting packet to decoder", id="decoder"),
+    ],
+)
+def test_렌더러는_카메라_입력_오류가_없으면_원본_영상을_다시_읽지_않는다(tmp_path: Path, stderr: str) -> None:
+    plan = _source_plan(tmp_path)
+    reads = _CameraReads(render_stderr=stderr)
+
+    with patch("recordersync.render.reads_to_end") as reads_to_end:
+        assert _render_with(reads, plan).read_bytes() == b"rendered"
+
+    reads_to_end.assert_not_called()
+    assert reads.rereads == []
+
+
+def test_렌더러는_원본_영상을_읽지_못한_하드웨어_렌더를_libx265로_다시_시도하지_않는다(tmp_path: Path) -> None:
+    # 영상의 머리를 읽지 못한 FFmpeg는 카메라 입력의 오류 없이 스트림이 없다는 문구만 남기고 실패한다.
+    plan = _source_plan(tmp_path, copy=False)
+    reads = _CameraReads(render_stderr="Stream map '' matches no streams.", render_returncode=1)
+
+    with (
+        patch("recordersync.render.is_still_readable", return_value=False),
+        pytest.raises(RenderError, match=_UNREAD_VIDEO),
+    ):
+        _render_with(reads, plan)
+
+    assert len(reads.renders) == 1
+
+
+def test_렌더러는_렌더를_시작할_때_없는_원본_영상을_libx265로_다시_시도하지_않는다(tmp_path: Path) -> None:
+    plan = _source_plan(tmp_path, copy=False)
+    plan.video.path.unlink()
+    reads = _CameraReads(
+        render_stderr="[in#0 @ 0x1] Error opening input: No such file or directory", render_returncode=1
+    )
+
+    with pytest.raises(RenderError, match=_UNREAD_VIDEO):
+        _render_with(reads, plan)
+
+    assert len(reads.renders) == 1
+
+
+def test_렌더러는_libx265_렌더에서도_원본_영상을_끝까지_읽었는지_확인한다(tmp_path: Path) -> None:
+    plan = _source_plan(tmp_path, copy=False)
+    reads = _CameraReads(reread_stderr="")
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if "hevc_videotoolbox" in command:
+            return CompletedProcess(command, 1, "", "hardware failed")
+        return reads(command, timeout)
+
+    with patch.object(renderer, "_run", side_effect=run), pytest.raises(RenderError, match=_UNREAD_VIDEO):
+        renderer.render(plan)
+
+    assert "libx265" in reads.renders[0]
+
+
+def test_렌더러는_음량_안전_렌더에서_원본_영상을_읽지_못하면_음량_보고서와_함께_실패한다(tmp_path: Path) -> None:
+    analyzer = MagicMock(spec=FFmpegAudioAnalyzer)
+    analyzer.measure_render_input.return_value = _audio_metrics(integrated_loudness_lufs=-20.0, true_peak_dbtp=-6.0)
+    renderer = FFmpegRenderer(audio_analyzer=analyzer)
+    plan = replace(_source_plan(tmp_path), audio_level_policy=_audio_level_policy())
+
+    with (
+        patch.object(renderer, "_run", side_effect=_CameraReads(reread_stderr="")),
+        pytest.raises(AudioLevelRenderError, match=_UNREAD_VIDEO) as error,
+    ):
+        renderer.render_with_report(plan)
+
+    assert error.value.report.validation_failures[0].startswith(f"render error: {_UNREAD_VIDEO}")
+    analyzer.measure_output.assert_not_called()

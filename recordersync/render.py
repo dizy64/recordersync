@@ -10,9 +10,11 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
+from typing import BinaryIO
 from uuid import uuid4
 
 from recordersync.audio_levels import (
@@ -24,7 +26,13 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
-from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo, file_identity
+from recordersync.media import (
+    SUPPORTED_VIDEO_EXTENSIONS,
+    VideoInfo,
+    file_identity,
+    is_still_readable,
+    reads_to_end,
+)
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.video_processing import (
     VideoDecisionReason,
@@ -736,10 +744,7 @@ class FFmpegCommandBuilder:
             "error",
             "-nostats",
             "-y" if plan.overwrite else "-n",
-            "-fflags",
-            "+genpts",
-            "-i",
-            str(plan.video.path),
+            *self._video_input_arguments(plan),
         ]
         input_placements = placements if plan.mode is RenderMode.FALLBACK else placements[:1]
         for placement in input_placements:
@@ -765,6 +770,10 @@ class FFmpegCommandBuilder:
             command.extend(["-preset", "medium"])
         command.extend(["-movflags", "+faststart", str(plan.output_path)])
         return command
+
+    @staticmethod
+    def _video_input_arguments(plan: RenderPlan) -> list[str]:
+        return ["-fflags", "+genpts", "-i", str(plan.video.path)]
 
     @staticmethod
     def _video_output_options(plan: RenderPlan, *, software_fallback: bool) -> list[str]:
@@ -864,6 +873,27 @@ class FFmpegCommandBuilder:
             "0:a:0",
             "-af",
             "aformat=sample_fmts=fltp,ebur128=peak=sample+true:framelog=quiet",
+            "-f",
+            "null",
+            "-",
+        ]
+
+    def build_video_check(self, plan: RenderPlan) -> list[str]:
+        """렌더가 읽은 카메라 스트림만 디코딩하지 않고 끝까지 다시 읽는다."""
+
+        audio = [] if plan.mode is RenderMode.REPLACE else ["-map", "0:a:0"]
+        return [
+            self.ffmpeg_path,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostats",
+            *self._video_input_arguments(plan),
+            "-map",
+            "0:v:0",
+            *audio,
+            "-c",
+            "copy",
             "-f",
             "null",
             "-",
@@ -1141,12 +1171,21 @@ def _publish_new_output(temp_output: Path, output_path: Path) -> None:
 # 문구는 원인과 FFmpeg 버전마다 달라 보지 않는다. 그룹은 녹음 입력의 번호이며, FFmpeg 8이 번호 없이 남기는 조각 열기
 # 실패에서는 비어 있다.
 _RECORDING_ERROR_LINE = re.compile(r"^\[(?:in#([1-9]\d*)|in#0/concat|concat)[/ ]", re.MULTILINE)
+# 카메라 입력을 끝까지 읽지 못한 FFmpeg는 이 문맥의 오류를 남긴다. 원래 손상된 영상도 같은 오류를 남긴다.
+_VIDEO_ERROR_LINE = re.compile(r"^\[in#0[/ ]", re.MULTILINE)
 # FFmpeg는 패킷을 미리 읽어 영상이 끝난 뒤의 녹음 오류도 만난다. 다시 읽을 때 이만큼 더 읽어 그런 오류인지 구분한다.
 _RECORDING_CHECK_LOOKAHEAD_SECONDS = 10.0
 # 녹음 시작 위치와 resampling의 반올림 오차. 어떤 형식의 한 프레임보다도 짧다.
 _RECORDING_CHECK_TOLERANCE_SECONDS = 0.005
 _RECORDING_CHECK_TIMEOUT_SECONDS = 600.0
 _ADTS_HEADER_BYTES = 7
+
+
+def _open_source(path: Path) -> BinaryIO | None:
+    try:
+        return path.open("rb", buffering=0)
+    except OSError:
+        return None  # 열 수 없는 이유는 FFmpeg가 오류로 남긴다.
 
 
 def _is_readable(path: Path) -> bool:
@@ -1182,6 +1221,33 @@ class FFmpegRenderer:
 
     def render(self, plan: RenderPlan) -> Path:
         return self.render_with_report(plan).output_path
+
+    def _raise_for_unread_video(
+        self,
+        plan: RenderPlan,
+        source: BinaryIO | None,
+        result: subprocess.CompletedProcess[str],
+    ) -> None:
+        """원본 영상을 읽다 실패해 중간에서 잘린 렌더를 실패로 처리한다.
+
+        FFmpeg는 이때도 영상이 끝난 것으로 보고 종료 코드 0을 낸다. 끝이 잘린 파일처럼 원래 손상된 영상도 같은 오류를
+        남기므로, 렌더 전에 열어 둔 source와 다시 읽은 결과로 구분해 손상된 영상은 읽은 만큼 렌더한다.
+        """
+
+        stderr = result.stderr.strip()
+        if _VIDEO_ERROR_LINE.search(stderr):
+            # 볼륨이 분리되지 않은 채 잠깐 난 오류는 source로 알 수 없지만 다시 읽을 때는 나지 않는다.
+            unread = not reads_to_end(source) or not self._video_error_repeats(plan)
+        else:
+            # 영상의 머리를 읽지 못한 FFmpeg는 이 문맥의 오류 없이 스트림을 찾지 못했다고만 남기고 끝나기도 한다.
+            unread = bool(stderr) and source is not None and not is_still_readable(source)
+        if unread:
+            raise RenderError(f"Source video could not be read to the end: {stderr}")
+
+    def _video_error_repeats(self, plan: RenderPlan) -> bool:
+        # 렌더가 읽은 만큼 다시 읽으므로 큰 영상이 새로 실패하지 않도록 렌더처럼 시간을 제한하지 않는다.
+        check = self._run(self.command_builder.build_video_check(plan))
+        return check.returncode != 0 or _VIDEO_ERROR_LINE.search(check.stderr) is not None
 
     def _raise_for_unread_recording(
         self,
@@ -1274,6 +1340,27 @@ class FFmpegRenderer:
         except IndexError, ValueError, OSError, subprocess.TimeoutExpired:
             return False
 
+    def _run_encoders(self, plan: RenderPlan, manifest_paths: Mapping[str, Path]) -> None:
+        """임시 출력을 만들고, 실패하거나 입력을 끝까지 읽지 못했으면 RenderError를 낸다."""
+
+        source = _open_source(plan.video.path)
+        with source or nullcontext():
+            primary = self._run(self.command_builder.build(plan, manifest_paths))
+            # 입력을 읽지 못한 실패는 다시 인코딩해도 같으므로 libx265로 넘기지 않는다.
+            self._raise_for_unread_recording(plan, manifest_paths, primary)
+            self._raise_for_unread_video(plan, source, primary)
+            if primary.returncode == 0:
+                return
+            plan.output_path.unlink(missing_ok=True)
+            if plan.video_processing.method is VideoMethod.COPY:
+                # 복사 판정은 렌더 전에 확정한다. 실행 실패를 재인코딩으로 숨기지 않는다.
+                raise RenderError(f"FFmpeg video stream copy failed: {primary.stderr.strip()}")
+            software = self._run(self.command_builder.build(plan, manifest_paths, software_fallback=True))
+            self._raise_for_unread_recording(plan, manifest_paths, software)
+            self._raise_for_unread_video(plan, source, software)
+            if software.returncode != 0:
+                raise RenderError(f"FFmpeg render failed with VideoToolbox and libx265: {software.stderr.strip()}")
+
     def render_with_report(self, plan: RenderPlan) -> RenderedOutput:
         sources = SourceMediaIndex.from_paths(
             (plan.video.path,),
@@ -1333,26 +1420,7 @@ class FFmpegRenderer:
                     effective_plan = replace(temp_plan, output_audio_gain_db=decision.applied_gain_db)
 
                 try:
-                    primary = self._run(self.command_builder.build(effective_plan, manifest_paths))
-                    # 녹음을 읽지 못한 실패는 다시 인코딩해도 같으므로 libx265로 넘기지 않는다.
-                    self._raise_for_unread_recording(effective_plan, manifest_paths, primary)
-                    if primary.returncode != 0:
-                        temp_output.unlink(missing_ok=True)
-                        if effective_plan.video_processing.method is VideoMethod.COPY:
-                            # 복사 판정은 렌더 전에 확정한다. 실행 실패를 재인코딩으로 숨기지 않는다.
-                            raise RenderError(f"FFmpeg video stream copy failed: {primary.stderr.strip()}")
-                        software = self._run(
-                            self.command_builder.build(
-                                effective_plan,
-                                manifest_paths,
-                                software_fallback=True,
-                            )
-                        )
-                        self._raise_for_unread_recording(effective_plan, manifest_paths, software)
-                        if software.returncode != 0:
-                            raise RenderError(
-                                f"FFmpeg render failed with VideoToolbox and libx265: {software.stderr.strip()}"
-                            )
+                    self._run_encoders(effective_plan, manifest_paths)
                     if not temp_output.is_file():
                         raise RenderError("FFmpeg reported success but produced no output file")
                 except RenderError as exc:
