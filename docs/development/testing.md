@@ -14,7 +14,9 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
 | `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라, 세션 계산 재사용의 결과 동일성 |
 | `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
-| `test_decoding.py` | 저장 장치별 동시 디코딩 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 출력 나눠 읽기 |
+| `test_decoding.py` | 저장 장치별 동시 실행 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 실행과 출력 나눠 읽기 |
+| `test_render_batch.py` | 동시에 렌더할 영상의 조건과 수, 결과와 진행 표시의 순서, 실패, 디스크 공간 부족, 입력 끊김, 중단 |
+| `e2e/test_concurrent_render.py` | 하나씩 렌더한 결과와의 바이트·리포트 비교, 실행 중인 CLI에 보낸 SIGINT의 뒷정리 |
 | `e2e/test_disconnected_volume.py` | 디코딩 도중 볼륨이 분리됐다 다시 연결될 때의 오류 처리. 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
@@ -107,6 +109,16 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 입력 decoder error와 최종 AAC의 LUFS/true peak/channel/rate/duration/codec 오류가 최종 파일 게시를 막는가
 - mono→stereo 복사에 추가 gain이 없고 stereo→mono는 명시한 경우에만 수행되는가
 
+### 동시 렌더
+
+- 원본 영상, 녹음, 출력 폴더가 모두 SSD에 있을 때만 영상을 복사하는 렌더를 동시에 실행하고, 아니면 원래 순서대로 하나씩 실행하는가
+- 다시 인코딩하는 영상은 다른 렌더와 겹치지 않고 원래 순서에 실행하는가
+- 끝나는 순서가 달라져도 리포트, 진행 표시, 출력 바이트가 하나씩 렌더할 때와 같고, 한 영상의 실패가 다른 영상에 영향을 주지 않는가
+- 배치를 멈추는 오류가 나면 앞선 영상까지만 알리고 뒤의 영상을 시작하지 않는가
+- 디스크 공간이 모자랄 때 성공하는 영상이 하나씩 렌더할 때와 같은가
+- 동시에 렌더하던 영상이 입력을 끝까지 읽지 못하면 결과를 공개하지 않고, 다른 렌더가 끝난 뒤 혼자 다시 렌더하는가
+- 프로세스 그룹이나 Python에만 SIGINT를 보내도 실행 중인 FFmpeg와 임시 파일이 남지 않고, 끝난 출력은 남으며, 종료 코드가 하나씩 렌더할 때와 같은가
+
 ### CLI와 리포트
 
 - `--audio-dir` 생략 시 `VIDEO_DIR`가 분석에 전달되는가
@@ -155,7 +167,7 @@ features = rng.normal(size=(6, 100)).astype(np.float32)
 - NumPy 배열은 `float32`, shape은 `band x frame`을 사용한다.
 - `FFmpegTools`와 `FFmpegRenderer`는 `MagicMock(spec=...)`으로 잘못된 메서드 호출을 조기에 잡는다.
 - subprocess 결과는 `CompletedProcess`로 성공·실패·stderr를 명시한다. 출력을 나눠 읽거나 도중에 끝내는 동작은 `tmp_path`에 만든 대역 실행 파일로 확인한다.
-- 단위 테스트는 실행하는 컴퓨터의 저장 장치를 조회하지 않는다. `conftest.py`가 기본값을 SSD가 아닌 장치로 정하므로, 동시 디코딩을 확인할 때만 SSD로 바꾼다.
+- 단위 테스트는 실행하는 컴퓨터의 저장 장치를 조회하지 않는다. `conftest.py`가 기본값을 SSD가 아닌 장치로 정하므로, 동시 실행을 확인할 때만 SSD로 바꾼다. 동시 렌더 E2E는 `concurrent_cli.py`로 SSD 여부를 정해 CI에서도 같은 경로를 실행한다.
 - 파일은 `tmp_path`에 만들고 사용자 홈의 실제 미디어를 참조하지 않는다.
 - 날짜는 timezone-aware UTC를 사용한다.
 - 예외 타입뿐 아니라 운영자가 이해할 수 있는 핵심 메시지도 확인한다.
