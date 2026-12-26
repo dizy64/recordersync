@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from recordersync import decoding
+from recordersync import decoding, render
 from recordersync.media import FFmpegTools
 from recordersync.models import RecordingSession
-from recordersync.render import FFmpegRenderer, RenderMode, RenderPlan, RenderSegment
+from recordersync.render import FFmpegCommandBuilder, FFmpegRenderer, RenderMode, RenderPlan, RenderSegment
 from recordersync.video_processing import VideoMode, decide_video_processing
 
 from .conftest import StreamCopySyntheticProject, probe_media, run_command
@@ -116,20 +116,49 @@ def interleaved_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
+def _interleaved_plan(media: Path, output: Path, mode: RenderMode, recording: str) -> RenderPlan:
+    tools = FFmpegTools()
+    video = tools.probe_video(media / "clip.mp4")
+    session = RecordingSession("session-001", (tools.probe_audio(media / recording),))
+    processing = decide_video_processing(video, VideoMode.COPY)
+    plan = RenderPlan(video, session, output, 1.0, 1.0, mode=mode, video_processing=processing)
+    if mode is RenderMode.FALLBACK:
+        segments = (RenderSegment(session, 2.0, 3.0, 3.0, 1.0), RenderSegment(session, 7.0, 8.0, 3.0, 1.0))
+        return replace(plan, segments=segments)
+    return plan
+
+
 @pytest.mark.parametrize(("mode", "recording"), [(RenderMode.MIX, "REC.wav"), (RenderMode.FALLBACK, "REC.mp3")])
 def test_소리와_영상이_덩어리로_번갈아_저장된_원본도_멈추지_않고_끝까지_렌더한다(
     interleaved_media: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RenderMode, recording: str
 ) -> None:
     monkeypatch.setattr(decoding, "_STALL_POLICY", replace(decoding._STALL_POLICY, limit_seconds=5.0))
-    tools = FFmpegTools()
-    video = tools.probe_video(interleaved_media / "clip.mp4")
-    session = RecordingSession("session-001", (tools.probe_audio(interleaved_media / recording),))
-    processing = decide_video_processing(video, VideoMode.COPY)
-    plan = RenderPlan(video, session, tmp_path / "clip.mp4", 1.0, 1.0, mode=mode, video_processing=processing)
-    if mode is RenderMode.FALLBACK:
-        plan = replace(plan, segments=(RenderSegment(session, 2.0, 3.0, 4.0, 1.0),))
+    plan = _interleaved_plan(interleaved_media, tmp_path / "clip.mp4", mode, recording)
 
     # 멈추면 RenderStalledError로 실패한다.
     streams = probe_media(FFmpegRenderer().render(plan))["streams"]
 
     assert [float(stream["duration"]) for stream in streams] == pytest.approx([12.0, 12.0], abs=0.1)
+
+
+def _packets(path: Path) -> str:
+    """영상과 소리 패킷의 시각, 길이, 내용."""
+
+    return run_command(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0", "-c", "copy", "-f", "framemd5", "-"])
+
+
+@pytest.mark.parametrize(("mode", "recording"), [(RenderMode.MIX, "REC.wav"), (RenderMode.FALLBACK, "REC.mp3")])
+def test_원본을_두_번_열어도_한_번_연_렌더와_영상과_소리가_같다(
+    interleaved_media: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RenderMode, recording: str
+) -> None:
+    """결함이 고쳐진 FFmpeg에서도 두 번 여는 명령을 확인한다. 결함이 있으면 다른 mix와 fallback E2E가 이 명령을 쓴다."""
+
+    if render._STALLING_FFMPEG_VERSION.match(render._ffmpeg_version("ffmpeg")):
+        pytest.skip("원본을 한 번 여는 렌더가 멈추는 FFmpeg라 비교할 결과가 없습니다")
+    opened_once = _interleaved_plan(interleaved_media, tmp_path / "once.mp4", mode, recording)
+    opened_twice = replace(opened_once, output_path=tmp_path / "twice.mp4")
+    expected = _packets(FFmpegRenderer().render(opened_once))
+    monkeypatch.setattr(render, "_ffmpeg_version", lambda ffmpeg_path: "ffmpeg version 8.0.1")
+    assert FFmpegCommandBuilder().camera_audio_input(opened_twice) > 0
+
+    assert _packets(FFmpegRenderer().render(opened_twice)) == expected

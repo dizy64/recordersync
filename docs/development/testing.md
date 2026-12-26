@@ -18,7 +18,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_process_activity.py` | 진행이 없다고 판단하는 기준, macOS와 Linux에서 읽은 프로세스 상태 |
 | `test_render_batch.py` | 동시에 렌더할 영상의 조건과 수, 결과와 진행 표시의 순서, 실패, 디스크 공간 부족, 입력 끊김, 멈춘 렌더, 중단 |
 | `e2e/test_concurrent_render.py` | 하나씩 렌더한 결과와의 바이트·리포트 비교, 실행 중인 CLI에 보낸 SIGINT의 뒷정리 |
-| `e2e/test_stalled_ffmpeg.py` | 도중에 멈춘 FFmpeg의 오류 처리와 기존 결과 보존, FFmpeg 8.0.1을 멈추게 하는 저장 배치의 렌더 |
+| `e2e/test_stalled_ffmpeg.py` | 도중에 멈춘 FFmpeg의 오류 처리와 기존 결과 보존, FFmpeg 8.0.1을 멈추게 하는 저장 배치의 렌더, 원본을 두 번 여는 명령과 한 번 여는 명령의 결과 비교(결함이 고쳐진 FFmpeg에서만) |
 | `e2e/test_disconnected_volume.py` | 디코딩 도중 볼륨이 분리됐다 다시 연결될 때의 오류 처리. 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
