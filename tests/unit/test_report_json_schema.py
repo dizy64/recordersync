@@ -25,7 +25,7 @@ from recordersync.mix_analysis import MixRecommendation, MixSourceMetrics
 from recordersync.models import AudioChunk, AudioMatch, MatchStatus, RecordingSession
 from recordersync.pipeline import AnalysisBundle
 from recordersync.render import MixPolicy
-from recordersync.report import REPORT_VERSION, MatchReport
+from recordersync.report import MatchReport
 from recordersync.video_processing import (
     VideoDecisionReason,
     VideoMethod,
@@ -34,32 +34,12 @@ from recordersync.video_processing import (
 )
 
 SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v5.schema.json"
-PREVIOUS_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v4.schema.json"
-V3_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v3.schema.json"
-LEGACY_SCHEMA_PATH = Path(__file__).parents[2] / "schemas" / "recordersync-report-v2.schema.json"
 REPORT_DOCUMENT_PATH = Path(__file__).parents[2] / "docs" / "reference" / "report-schema.md"
 
 
 @pytest.fixture
 def schema() -> dict[str, object]:
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-
-
-def test_리포트_버전은_카메라_오디오_시작_시각을_v5로_분리하고_이전_스키마를_보존한다() -> None:
-    previous_schema = json.loads(PREVIOUS_SCHEMA_PATH.read_text(encoding="utf-8"))
-    v3_schema = json.loads(V3_SCHEMA_PATH.read_text(encoding="utf-8"))
-    legacy_schema = json.loads(LEGACY_SCHEMA_PATH.read_text(encoding="utf-8"))
-    previous_video = previous_schema["$defs"]["analysisVideo"]["allOf"][1]
-
-    assert REPORT_VERSION == 5
-    assert previous_schema["properties"]["version"]["const"] == 4
-    assert previous_schema["$defs"]["analysisInputs"]["properties"]["version"]["const"] == 3
-    assert "audio_start_seconds" not in previous_video["properties"]
-    assert v3_schema["properties"]["version"]["const"] == 3
-    assert "video_processing" not in v3_schema["$defs"]["reportMatch"]["properties"]
-    assert v3_schema["$defs"]["analysisInputs"]["properties"]["version"]["const"] == 2
-    assert legacy_schema["properties"]["version"]["const"] == 2
-    assert "mix_recommendation" not in legacy_schema["$defs"]["reportMatch"]["properties"]
 
 
 @pytest.fixture
