@@ -20,8 +20,8 @@ _AUDIO_BYTES_PER_SECOND = 40_000
 class RenderTask[T]:
     """영상 하나의 처리.
 
-    `concurrent_bytes`는 다른 영상과 동시에 처리할 수 있는 작업이 출력 폴더에 쓸 최대 크기이고, None이면 혼자
-    실행한다. 다시 인코딩하는 렌더는 하나만으로 VideoToolbox를 다 써서 함께 실행해도 빨라지지 않는다.
+    `concurrent_bytes`는 다른 영상과 동시에 처리할 수 있는 작업이 출력 폴더에 쓸 최대 크기(쓰지 않으면 0)이고,
+    None이면 혼자 실행한다. 다시 인코딩하는 렌더는 하나만으로 VideoToolbox를 다 써서 함께 실행해도 빨라지지 않는다.
     """
 
     run: Callable[[], T]
@@ -52,7 +52,7 @@ def run_render_tasks[T](
 
     # 없는 출력 폴더는 렌더할 때 만든다. 그때까지는 만들어질 볼륨의 상위 폴더로 확인한다.
     output_volume = next((folder for folder in (output_dir, *output_dir.parents) if folder.exists()), output_dir)
-    has_concurrent_tasks = sum(bool(task.concurrent_bytes) for task in tasks) > 1
+    has_concurrent_tasks = sum(task.concurrent_bytes is not None for task in tasks) > 1
     workers = concurrent_workers((*source_paths, output_volume)) if has_concurrent_tasks else 1
     if workers < 2:
         for index, task in enumerate(tasks):
@@ -61,8 +61,10 @@ def run_render_tasks[T](
 
     running: dict[Future[T], int] = {}
     unreported: deque[tuple[int, Future[T]]] = deque()
+    input_lost = False
 
     def settle() -> None:
+        nonlocal input_lost
         finished, _ = wait(running, return_when=FIRST_COMPLETED)
         for future in finished:
             del running[future]
@@ -74,18 +76,22 @@ def run_render_tasks[T](
                 result = future.result()
             except InputLostError:
                 # 볼륨이 분리되면 그때 실행하던 렌더가 모두 잘린다. 하나씩 렌더할 때보다 잘린 영상이 늘지 않도록 결과를
-                # 버리고 혼자 처음부터 다시 한다. 원래 손상된 파일이면 하나씩 렌더할 때와 같은 결과가 된다.
+                # 버리고 혼자 처음부터 다시 한다. 원래 손상된 파일이면 하나씩 렌더할 때와 같은 결과가 된다. 그런 녹음을
+                # 쓰는 영상마다 두 번 렌더하지 않도록 남은 영상은 하나씩 실행한다.
+                input_lost = True
                 wait(running)
                 result = tasks[index].run()
             on_result(index, result)
 
     with interruptible_executor(workers) as executor:
         for index, task in enumerate(tasks):
-            while running and not (
-                len(running) < workers and _fits_beside(task.concurrent_bytes, running.values(), output_volume)
+            while running and (
+                input_lost
+                or len(running) >= workers
+                or not _fits_beside(task.concurrent_bytes, running.values(), output_volume)
             ):
                 settle()
-            if task.concurrent_bytes is None:
+            if input_lost or task.concurrent_bytes is None:
                 on_result(index, task.run())
                 continue
             future = executor.submit(task.run)

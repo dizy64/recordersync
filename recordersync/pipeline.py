@@ -572,6 +572,8 @@ class RecorderSyncPipeline:
             decision = planned_decisions[index]
             if index in collisions or planned_matches[index].status is MatchStatus.ERROR:
                 return 0  # 렌더하지 않고 오류로 남길 영상이다.
+            if recommend_mix_only:
+                return 0  # 원본 분석은 인코딩하지 않고 출력도 쓰지 않는다.
             if decision is None or decision.method is not VideoMethod.COPY:
                 return None
             return stream_copy_bytes(videos[bundle.matches[index].video_path])

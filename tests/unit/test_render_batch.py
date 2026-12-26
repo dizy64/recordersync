@@ -171,6 +171,33 @@ def test_SSD에서는_자동_mix의_원본_분석도_영상끼리_동시에_실�
 
 
 @pytest.mark.usefixtures("solid_state")
+def test_출력을_쓰지_않는_자동_mix_분석은_다시_인코딩할_영상과_남은_공간을_가리지_않고_동시에_실행한다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=0))
+    analyzer = MagicMock(spec=FFmpegMixAnalyzer)
+    wait = _together("clip-1", "encode-1", "clip-2")
+    analyzed_together: list[str] = []
+
+    def recommend(plan: RenderPlan) -> MixRecommendation:
+        wait(plan.video.path.stem)
+        analyzed_together.append(plan.video.path.stem)
+        return MixRecommendation.failed("analysis setup error")
+
+    analyzer.recommend.side_effect = recommend
+
+    RecorderSyncPipeline(renderer=_FakeRenderer(), mix_analyzer=analyzer).process(
+        _bundle(tmp_path / "video", "clip-1", "encode-1", "clip-2"),
+        tmp_path / "output",
+        mode=RenderMode.MIX,
+        mix_profile=MixProfile.AUTO,
+        recommend_mix_only=True,
+    )
+
+    assert sorted(analyzed_together) == ["clip-1", "clip-2", "encode-1"]
+
+
+@pytest.mark.usefixtures("solid_state")
 def test_렌더가_끝나는_순서와_무관하게_리포트와_진행_표시가_하나씩_렌더할_때와_같다(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -439,6 +466,28 @@ def test_동시에_렌더하다_입력을_끝까지_읽지_못한_영상은_다�
         assert len(starts) == (2 if name in {"clip-1", "clip-2"} else 1)
         assert all(events[index + 1] == f"end {name}" for index in starts[1:])
     assert list((tmp_path / "output").glob(".*")) == []
+
+
+@pytest.mark.usefixtures("solid_state")
+def test_모든_영상이_손상돼_있어도_두_번_렌더하는_영상은_처음_함께_실행한_영상뿐이다(
+    tmp_path: Path, fake_ffmpeg: Callable[[str], str]
+) -> None:
+    log = tmp_path / "log"
+    ffmpeg = fake_ffmpeg(
+        f"open({str(log)!r}, 'a').write(os.path.basename(output).split('.')[1] + '\\n')\n"
+        "open(output, 'w').write('damaged')\n"
+        "print('[in#0/mov @ 0x1] Error during demuxing: Invalid data found', file=sys.stderr)"
+    )
+    names = [f"clip-{index}" for index in range(12)]
+
+    report = RecorderSyncPipeline(renderer=FFmpegRenderer(FFmpegCommandBuilder(ffmpeg))).process(
+        _bundle(tmp_path / "video", *names), tmp_path / "output"
+    )
+
+    assert [match.status for match in report.matches] == [MatchStatus.MATCHED] * 12
+    rendered = log.read_text().split()
+    assert set(rendered) == set(names)
+    assert len(rendered) <= 12 + 4
 
 
 @pytest.mark.usefixtures("solid_state")
