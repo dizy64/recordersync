@@ -17,6 +17,7 @@ from recordersync.audio_levels import (
     OutputChannelLayout,
 )
 from recordersync.media import VideoInfo
+from recordersync.mix_analysis import FFmpegMixAnalyzer, MixSource
 from recordersync.models import AudioChunk, AudioMatch, AudioMatchSegment, MatchStatus, RecordingSession
 from recordersync.render import (
     AudioLevelRenderError,
@@ -126,6 +127,89 @@ def test_이어붙이기_목록_생성은_경로를_이스케이프한다() -> N
     assert f"file '{second}'" in manifest
 
 
+def test_이어붙이기_목록_생성은_조각마다_분석과_같은_길이를_적는다() -> None:
+    session = RecordingSession(
+        id="session-001",
+        chunks=(
+            AudioChunk(Path("/rec/1.mp3"), 7200.000021, 44_100, 2, "mp3", None),
+            AudioChunk(Path("/rec/2.mp3"), 60, 44_100, 2, "mp3", None),
+        ),
+    )
+
+    assert build_concat_manifest(session).splitlines() == [
+        f"file '{Path('/rec/1.mp3').resolve()}'",
+        "duration 7200.000021",
+        f"file '{Path('/rec/2.mp3').resolve()}'",
+        "duration 60.000000",
+    ]
+
+
+def _external_only_plan(mode: RenderMode, external_start: float, *, measured: bool = False) -> RenderPlan:
+    return RenderPlan(
+        video=_video(),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=external_start,
+        tempo_ratio=1.0,
+        mode=mode,
+        audio_level_policy=_audio_level_policy() if measured else None,
+    )
+
+
+def _recorder_reads(external_start: float) -> dict[str, tuple[list[str], str]]:
+    """녹음을 읽는 모든 명령과 그 명령의 녹음 필터 시작 label."""
+
+    builder = FFmpegCommandBuilder()
+    manifest = Path("concat.txt")
+    commands = {
+        mode.value: (builder.build(_external_only_plan(mode, external_start), manifest), "[1:a:0]")
+        for mode in RenderMode
+    }
+    for mode, label in ((RenderMode.REPLACE, "[0:a:0]"), (RenderMode.MIX, "[1:a:0]")):
+        plan = _external_only_plan(mode, external_start, measured=True)
+        commands[f"{mode.value}-loudness"] = (builder.build_audio_analysis(plan, manifest), label)
+    commands["auto-mix"] = (
+        FFmpegMixAnalyzer().build_command(
+            _external_only_plan(RenderMode.MIX, external_start), manifest, MixSource.EXTERNAL
+        ),
+        "[0:a:0]",
+    )
+    return commands
+
+
+_RECORDER_READS = ["replace", "mix", "fallback", "replace-loudness", "mix-loudness", "auto-mix"]
+
+
+@pytest.mark.parametrize("read", _RECORDER_READS)
+@pytest.mark.parametrize(
+    ("external_start", "input_arguments", "preroll"),
+    [
+        pytest.param(65.0, "-ss 62 -f concat", "atrim=start=3,asetpts=PTS-STARTPTS,", id="seek"),
+        # FFmpeg 9.0 이하는 정수 초가 아닌 위치의 탐색을 거부할 수 있어 소수점 이하는 버리는 길이에 더한다.
+        pytest.param(65.251234, "-ss 62 -f concat", "atrim=start=3.251234,asetpts=PTS-STARTPTS,", id="fraction"),
+        # 녹음 맨 앞부터 읽을 때는 탐색하지 않는다. concat의 `-ss 0`은 MP3 첫 프레임을 버린다.
+        pytest.param(2.5, "-f concat", "atrim=start=2.5,asetpts=PTS-STARTPTS,", id="near-start"),
+        pytest.param(3.999, "-f concat", "atrim=start=3.999,asetpts=PTS-STARTPTS,", id="before-first-seek"),
+        pytest.param(4.0, "-ss 1 -f concat", "atrim=start=3,asetpts=PTS-STARTPTS,", id="first-seek"),
+        pytest.param(0.0, "-f concat", "", id="recording-start"),
+    ],
+)
+def test_녹음을_읽는_모든_명령은_3초_넘게_앞에서_탐색해_읽고_그만큼_버린다(
+    read: str,
+    external_start: float,
+    input_arguments: str,
+    preroll: str,
+) -> None:
+    command, label = _recorder_reads(external_start)[read]
+    joined = " ".join(command)
+
+    assert f"{input_arguments} -safe 0 -i concat.txt" in joined
+    assert command.count("-ss") == input_arguments.count("-ss")
+    assert f"{label}{preroll}" in joined
+    chain = command[command.index("-filter_complex") + 1].split(f"{label}{preroll}", 1)[1]
+    assert chain.startswith(("volume=1,", "atempo=1,"))
+
+
 def test_출력_경로_결정은_replace_디렉터리와_MP4를_사용한다() -> None:
     assert resolve_output_path(Path("/video/clip.mov"), Path("/video/replace")) == Path("/video/replace/clip.mp4")
 
@@ -161,7 +245,7 @@ def test_교체_명령_생성은_tubearchive_프로필을_사용한다() -> None
     joined = " ".join(command)
 
     assert "-n" in command[:8]
-    assert "-ss 65.25 -f concat -safe 0 -i concat.txt" in joined
+    assert "-ss 62 -f concat -safe 0 -i concat.txt" in joined
     assert "-c:v hevc_videotoolbox" in joined
     assert "-b:v 50M" in joined
     assert "-pix_fmt p010le" in joined
@@ -169,7 +253,7 @@ def test_교체_명령_생성은_tubearchive_프로필을_사용한다() -> None
     assert "-fps_mode:v passthrough" in joined
     assert "-c:a aac -b:a 256k -ar 48000" in joined
     assert "[external]" in joined
-    assert "volume=1,atempo=1.0002" in joined
+    assert "[1:a:0]atrim=start=3.25,asetpts=PTS-STARTPTS,volume=1,atempo=1.0002" in joined
     assert "aformat=channel_layouts=stereo" not in joined
     assert "amix" not in joined
     assert "scale=" not in joined
@@ -190,8 +274,8 @@ def test_음량_안전_분석_명령은_실제_교체_구간과_float_채널_정
     joined = " ".join(command)
 
     assert "-xerror -err_detect explode" in joined
-    assert "-ss 65.25 -f concat -safe 0 -i concat.txt" in joined
-    assert "atempo=1.0002" in joined
+    assert "-ss 62 -f concat -safe 0 -i concat.txt" in joined
+    assert "[0:a:0]atrim=start=3.25,asetpts=PTS-STARTPTS,atempo=1.0002" in joined
     assert "apad,atrim=duration=30" in joined
     assert "aformat=channel_layouts=stereo" in joined
     assert "aformat=sample_fmts=fltp" in joined
@@ -625,7 +709,8 @@ def test_믹스_음량_분석은_보수적인_비율과_HP80을_합산한_float_
     joined = " ".join(command)
 
     assert "-i clip.mov" in joined
-    assert "-ss 5 -f concat -safe 0 -i concat.txt" in joined
+    assert "-ss 2 -f concat -safe 0 -i concat.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     assert "volume=0.251188643" in joined
     assert "atempo=1.0001" in joined
     assert "highpass=f=80" in joined
@@ -1289,8 +1374,10 @@ def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용�
     )
     joined = " ".join(command)
 
-    assert "-ss 10 -f concat -safe 0 -i first.txt" in joined
-    assert "-ss 5 -f concat -safe 0 -i second.txt" in joined
+    assert "-ss 7 -f concat -safe 0 -i first.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
+    assert "-ss 2 -f concat -safe 0 -i second.txt" in joined
+    assert "[2:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     assert "atrim=start=0:end=2.05" in joined
     assert "atrim=start=4.95:end=8.05" in joined
     assert "atrim=start=9.95:end=30" in joined
@@ -1304,20 +1391,20 @@ def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용�
 
 
 @pytest.mark.parametrize(
-    ("external_start", "tempo_ratio", "expected_seek", "expected_lead"),
+    ("external_start", "tempo_ratio", "expected_cut", "expected_lead"),
     [
         # 매칭 0초는 카메라 오디오 첫 샘플이므로 출력 0초에는 그만큼 앞선 외부 녹음이 와야 한다.
-        (3.5, 1.0, "-ss 3 ", None),
-        (3.5, 1.002, "-ss 2.999 ", None),
+        (3.5, 1.0, "atrim=start=3,asetpts=PTS-STARTPTS,", None),
+        (3.5, 1.002, "atrim=start=2.999,asetpts=PTS-STARTPTS,", None),
         # 앞당길 녹음이 없으면 출력 타임라인에서 모자란 만큼 무음으로 채운다.
-        (0.2, 1.0, "-ss 0 ", "adelay=delays=300:all=1,asetpts=N/SR/TB,apad"),
-        (0.2, 2.0, "-ss 0 ", "adelay=delays=400:all=1,asetpts=N/SR/TB,apad"),
+        (0.2, 1.0, "", "adelay=delays=300:all=1,asetpts=N/SR/TB,apad"),
+        (0.2, 2.0, "", "adelay=delays=400:all=1,asetpts=N/SR/TB,apad"),
     ],
 )
 def test_교체_명령은_늦게_시작한_카메라_오디오에_맞춰_외부_녹음을_배치한다(
     external_start: float,
     tempo_ratio: float,
-    expected_seek: str,
+    expected_cut: str,
     expected_lead: str | None,
 ) -> None:
     plan = RenderPlan(
@@ -1330,7 +1417,8 @@ def test_교체_명령은_늦게_시작한_카메라_오디오에_맞춰_외부_
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert f"[1:a:0]{expected_cut}volume=" in joined
     if expected_lead is None:
         assert "adelay" not in joined
     else:
@@ -1349,7 +1437,8 @@ def test_믹스_명령은_카메라_오디오를_원래_시작_시각에_두고_
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert "-ss 3 -f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,asetpts=N/SR/TB,apad,atrim=duration=30" in joined
 
 
@@ -1366,7 +1455,8 @@ def test_음량_분석_명령은_렌더와_같은_카메라_오디오_시작_보
 
     joined = " ".join(FFmpegCommandBuilder().build_audio_analysis(plan, Path("concat.txt")))
 
-    assert "-ss 0 -f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert "[1:a:0]volume=" in joined
     assert "aresample=48000,adelay=delays=300:all=1,asetpts=N/SR/TB,apad" in joined
     assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,asetpts=N/SR/TB,apad" in joined
 
@@ -1396,8 +1486,10 @@ def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카�
         )
     )
 
-    assert "-ss 10 -f concat -safe 0 -i first.txt" in joined
-    assert "-ss 5 -f concat -safe 0 -i second.txt" in joined
+    assert "-ss 7 -f concat -safe 0 -i first.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
+    assert "-ss 2 -f concat -safe 0 -i second.txt" in joined
+    assert "[2:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     camera = "[0:a:0]adelay=delays=500:all=1,asetpts=N/SR/TB,atrim=start="
     assert f"{camera}0:end=2.55," in joined
     assert f"{camera}5.45:end=8.55," in joined
@@ -1406,15 +1498,15 @@ def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카�
 
 
 @pytest.mark.parametrize(
-    ("external_start", "expected_seek", "expected_external"),
+    ("external_start", "expected_cut", "expected_external"),
     [
-        (3.5, "-ss 3 ", "atempo=1,atrim=duration=3.5,"),
-        (0.2, "-ss 0 ", "atempo=1,adelay=delays=300:all=1,asetpts=N/SR/TB,atrim=duration=3.5,"),
+        (3.5, "atrim=start=3,asetpts=PTS-STARTPTS,", "atempo=1,atrim=duration=3.5,"),
+        (0.2, "", "atempo=1,adelay=delays=300:all=1,asetpts=N/SR/TB,atrim=duration=3.5,"),
     ],
 )
 def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_이전까지_외부_녹음으로_채운다(
     external_start: float,
-    expected_seek: str,
+    expected_cut: str,
     expected_external: str,
 ) -> None:
     plan = RenderPlan(
@@ -1429,10 +1521,11 @@ def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_�
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert f"[1:a:0]{expected_cut}volume=" in joined
     assert expected_external in joined
     assert "[0:a:0]adelay=delays=500:all=1,asetpts=N/SR/TB,atrim=start=3.45:end=30," in joined
-    assert joined.count("atrim=start=") == 1
+    assert joined.count(":end=") == 1
 
 
 @pytest.mark.parametrize("mode", [RenderMode.REPLACE, RenderMode.MIX, RenderMode.FALLBACK])
@@ -1449,7 +1542,8 @@ def test_카메라_오디오가_입력과_함께_시작하면_지연_필터를_�
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert "-ss 0.2 -f concat" in joined
+    assert "-i clip.mov -f concat" in joined
+    assert "[1:a:0]atrim=start=0.2,asetpts=PTS-STARTPTS," in joined
     assert "adelay" not in joined
 
 

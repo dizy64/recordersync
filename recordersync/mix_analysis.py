@@ -332,17 +332,8 @@ class FFmpegMixAnalyzer:
                 raise ValueError("automatic mix analysis supports mono or stereo recorder audio")
             # 렌더와 같은 녹음 구간을 측정한다. 카메라음은 렌더와 같은 샘플을 쓰고 앞 무음 위치만 달라 그대로 둔다.
             placement = plan.external_placements[0]
-            input_arguments = [
-                "-ss",
-                format_ffmpeg_number(placement.seek_seconds),
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(manifest_path),
-            ]
-            source_chain = f"atempo={format_ffmpeg_number(plan.tempo_ratio)},"
+            input_arguments = placement.input_arguments(manifest_path)
+            source_chain = f"{placement.preroll_filter}atempo={format_ffmpeg_number(plan.tempo_ratio)},"
             lead_silence = placement.lead_silence_seconds
             delay_chain = f"{delay_filter(lead_silence)}," if lead_silence > 0 else ""
         channel_layout = "mono" if channels == 1 else "stereo"
