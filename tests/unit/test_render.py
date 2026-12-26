@@ -6,7 +6,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,6 +17,7 @@ from recordersync.audio_levels import (
     OutputChannelLayout,
 )
 from recordersync.media import VideoInfo
+from recordersync.mix_analysis import FFmpegMixAnalyzer, MixSource
 from recordersync.models import AudioChunk, AudioMatch, AudioMatchSegment, MatchStatus, RecordingSession
 from recordersync.render import (
     AudioLevelRenderError,
@@ -126,6 +127,89 @@ def test_이어붙이기_목록_생성은_경로를_이스케이프한다() -> N
     assert f"file '{second}'" in manifest
 
 
+def test_이어붙이기_목록_생성은_조각마다_분석과_같은_길이를_적는다() -> None:
+    session = RecordingSession(
+        id="session-001",
+        chunks=(
+            AudioChunk(Path("/rec/1.mp3"), 7200.000021, 44_100, 2, "mp3", None),
+            AudioChunk(Path("/rec/2.mp3"), 60, 44_100, 2, "mp3", None),
+        ),
+    )
+
+    assert build_concat_manifest(session).splitlines() == [
+        f"file '{Path('/rec/1.mp3').resolve()}'",
+        "duration 7200.000021",
+        f"file '{Path('/rec/2.mp3').resolve()}'",
+        "duration 60.000000",
+    ]
+
+
+def _external_only_plan(mode: RenderMode, external_start: float, *, measured: bool = False) -> RenderPlan:
+    return RenderPlan(
+        video=_video(),
+        session=_session(),
+        output_path=Path("out.mp4"),
+        external_start_seconds=external_start,
+        tempo_ratio=1.0,
+        mode=mode,
+        audio_level_policy=_audio_level_policy() if measured else None,
+    )
+
+
+def _recorder_reads(external_start: float) -> dict[str, tuple[list[str], str]]:
+    """녹음을 읽는 모든 명령과 그 명령의 녹음 필터 시작 label."""
+
+    builder = FFmpegCommandBuilder()
+    manifest = Path("concat.txt")
+    commands = {
+        mode.value: (builder.build(_external_only_plan(mode, external_start), manifest), "[1:a:0]")
+        for mode in RenderMode
+    }
+    for mode, label in ((RenderMode.REPLACE, "[0:a:0]"), (RenderMode.MIX, "[1:a:0]")):
+        plan = _external_only_plan(mode, external_start, measured=True)
+        commands[f"{mode.value}-loudness"] = (builder.build_audio_analysis(plan, manifest), label)
+    commands["auto-mix"] = (
+        FFmpegMixAnalyzer().build_command(
+            _external_only_plan(RenderMode.MIX, external_start), manifest, MixSource.EXTERNAL
+        ),
+        "[0:a:0]",
+    )
+    return commands
+
+
+_RECORDER_READS = ["replace", "mix", "fallback", "replace-loudness", "mix-loudness", "auto-mix"]
+
+
+@pytest.mark.parametrize("read", _RECORDER_READS)
+@pytest.mark.parametrize(
+    ("external_start", "input_arguments", "preroll"),
+    [
+        pytest.param(65.0, "-ss 62 -f concat", "atrim=start=3,asetpts=PTS-STARTPTS,", id="seek"),
+        # FFmpeg 9.0 이하는 정수 초가 아닌 위치의 탐색을 거부할 수 있어 소수점 이하는 버리는 길이에 더한다.
+        pytest.param(65.251234, "-ss 62 -f concat", "atrim=start=3.251234,asetpts=PTS-STARTPTS,", id="fraction"),
+        # 녹음 맨 앞부터 읽을 때는 탐색하지 않는다. concat의 `-ss 0`은 MP3 첫 프레임을 버린다.
+        pytest.param(2.5, "-f concat", "atrim=start=2.5,asetpts=PTS-STARTPTS,", id="near-start"),
+        pytest.param(3.999, "-f concat", "atrim=start=3.999,asetpts=PTS-STARTPTS,", id="before-first-seek"),
+        pytest.param(4.0, "-ss 1 -f concat", "atrim=start=3,asetpts=PTS-STARTPTS,", id="first-seek"),
+        pytest.param(0.0, "-f concat", "", id="recording-start"),
+    ],
+)
+def test_녹음을_읽는_모든_명령은_3초_넘게_앞에서_탐색해_읽고_그만큼_버린다(
+    read: str,
+    external_start: float,
+    input_arguments: str,
+    preroll: str,
+) -> None:
+    command, label = _recorder_reads(external_start)[read]
+    joined = " ".join(command)
+
+    assert f"{input_arguments} -safe 0 -i concat.txt" in joined
+    assert command.count("-ss") == input_arguments.count("-ss")
+    assert f"{label}{preroll}" in joined
+    chain = command[command.index("-filter_complex") + 1].split(f"{label}{preroll}", 1)[1]
+    assert chain.startswith(("volume=1,", "atempo=1,"))
+
+
 def test_출력_경로_결정은_replace_디렉터리와_MP4를_사용한다() -> None:
     assert resolve_output_path(Path("/video/clip.mov"), Path("/video/replace")) == Path("/video/replace/clip.mp4")
 
@@ -161,7 +245,7 @@ def test_교체_명령_생성은_tubearchive_프로필을_사용한다() -> None
     joined = " ".join(command)
 
     assert "-n" in command[:8]
-    assert "-ss 65.25 -f concat -safe 0 -i concat.txt" in joined
+    assert "-ss 62 -f concat -safe 0 -i concat.txt" in joined
     assert "-c:v hevc_videotoolbox" in joined
     assert "-b:v 50M" in joined
     assert "-pix_fmt p010le" in joined
@@ -169,7 +253,7 @@ def test_교체_명령_생성은_tubearchive_프로필을_사용한다() -> None
     assert "-fps_mode:v passthrough" in joined
     assert "-c:a aac -b:a 256k -ar 48000" in joined
     assert "[external]" in joined
-    assert "volume=1,atempo=1.0002" in joined
+    assert "[1:a:0]atrim=start=3.25,asetpts=PTS-STARTPTS,volume=1,atempo=1.0002" in joined
     assert "aformat=channel_layouts=stereo" not in joined
     assert "amix" not in joined
     assert "scale=" not in joined
@@ -190,8 +274,8 @@ def test_음량_안전_분석_명령은_실제_교체_구간과_float_채널_정
     joined = " ".join(command)
 
     assert "-xerror -err_detect explode" in joined
-    assert "-ss 65.25 -f concat -safe 0 -i concat.txt" in joined
-    assert "atempo=1.0002" in joined
+    assert "-ss 62 -f concat -safe 0 -i concat.txt" in joined
+    assert "[0:a:0]atrim=start=3.25,asetpts=PTS-STARTPTS,atempo=1.0002" in joined
     assert "apad,atrim=duration=30" in joined
     assert "aformat=channel_layouts=stereo" in joined
     assert "aformat=sample_fmts=fltp" in joined
@@ -625,7 +709,8 @@ def test_믹스_음량_분석은_보수적인_비율과_HP80을_합산한_float_
     joined = " ".join(command)
 
     assert "-i clip.mov" in joined
-    assert "-ss 5 -f concat -safe 0 -i concat.txt" in joined
+    assert "-ss 2 -f concat -safe 0 -i concat.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     assert "volume=0.251188643" in joined
     assert "atempo=1.0001" in joined
     assert "highpass=f=80" in joined
@@ -1289,8 +1374,10 @@ def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용�
     )
     joined = " ".join(command)
 
-    assert "-ss 10 -f concat -safe 0 -i first.txt" in joined
-    assert "-ss 5 -f concat -safe 0 -i second.txt" in joined
+    assert "-ss 7 -f concat -safe 0 -i first.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
+    assert "-ss 2 -f concat -safe 0 -i second.txt" in joined
+    assert "[2:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     assert "atrim=start=0:end=2.05" in joined
     assert "atrim=start=4.95:end=8.05" in joined
     assert "atrim=start=9.95:end=30" in joined
@@ -1304,20 +1391,20 @@ def test_폴백_명령은_다중_일치_구간_사이에_카메라음을_사용�
 
 
 @pytest.mark.parametrize(
-    ("external_start", "tempo_ratio", "expected_seek", "expected_lead"),
+    ("external_start", "tempo_ratio", "expected_cut", "expected_lead"),
     [
         # 매칭 0초는 카메라 오디오 첫 샘플이므로 출력 0초에는 그만큼 앞선 외부 녹음이 와야 한다.
-        (3.5, 1.0, "-ss 3 ", None),
-        (3.5, 1.002, "-ss 2.999 ", None),
+        (3.5, 1.0, "atrim=start=3,asetpts=PTS-STARTPTS,", None),
+        (3.5, 1.002, "atrim=start=2.999,asetpts=PTS-STARTPTS,", None),
         # 앞당길 녹음이 없으면 출력 타임라인에서 모자란 만큼 무음으로 채운다.
-        (0.2, 1.0, "-ss 0 ", "adelay=delays=300:all=1,asetpts=N/SR/TB,apad"),
-        (0.2, 2.0, "-ss 0 ", "adelay=delays=400:all=1,asetpts=N/SR/TB,apad"),
+        (0.2, 1.0, "", "adelay=delays=300:all=1,asetpts=N/SR/TB,apad"),
+        (0.2, 2.0, "", "adelay=delays=400:all=1,asetpts=N/SR/TB,apad"),
     ],
 )
 def test_교체_명령은_늦게_시작한_카메라_오디오에_맞춰_외부_녹음을_배치한다(
     external_start: float,
     tempo_ratio: float,
-    expected_seek: str,
+    expected_cut: str,
     expected_lead: str | None,
 ) -> None:
     plan = RenderPlan(
@@ -1330,7 +1417,8 @@ def test_교체_명령은_늦게_시작한_카메라_오디오에_맞춰_외부_
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert f"[1:a:0]{expected_cut}volume=" in joined
     if expected_lead is None:
         assert "adelay" not in joined
     else:
@@ -1349,7 +1437,8 @@ def test_믹스_명령은_카메라_오디오를_원래_시작_시각에_두고_
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert "-ss 3 -f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,asetpts=N/SR/TB,apad,atrim=duration=30" in joined
 
 
@@ -1366,7 +1455,8 @@ def test_음량_분석_명령은_렌더와_같은_카메라_오디오_시작_보
 
     joined = " ".join(FFmpegCommandBuilder().build_audio_analysis(plan, Path("concat.txt")))
 
-    assert "-ss 0 -f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert "[1:a:0]volume=" in joined
     assert "aresample=48000,adelay=delays=300:all=1,asetpts=N/SR/TB,apad" in joined
     assert "[0:a:0]volume=1,aresample=48000,adelay=delays=500:all=1,asetpts=N/SR/TB,apad" in joined
 
@@ -1396,8 +1486,10 @@ def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카�
         )
     )
 
-    assert "-ss 10 -f concat -safe 0 -i first.txt" in joined
-    assert "-ss 5 -f concat -safe 0 -i second.txt" in joined
+    assert "-ss 7 -f concat -safe 0 -i first.txt" in joined
+    assert "[1:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
+    assert "-ss 2 -f concat -safe 0 -i second.txt" in joined
+    assert "[2:a:0]atrim=start=3,asetpts=PTS-STARTPTS,volume=" in joined
     camera = "[0:a:0]adelay=delays=500:all=1,asetpts=N/SR/TB,atrim=start="
     assert f"{camera}0:end=2.55," in joined
     assert f"{camera}5.45:end=8.55," in joined
@@ -1406,15 +1498,15 @@ def test_폴백_명령은_카메라_오디오_시작_시각만큼_구간과_카�
 
 
 @pytest.mark.parametrize(
-    ("external_start", "expected_seek", "expected_external"),
+    ("external_start", "expected_cut", "expected_external"),
     [
-        (3.5, "-ss 3 ", "atempo=1,atrim=duration=3.5,"),
-        (0.2, "-ss 0 ", "atempo=1,adelay=delays=300:all=1,asetpts=N/SR/TB,atrim=duration=3.5,"),
+        (3.5, "atrim=start=3,asetpts=PTS-STARTPTS,", "atempo=1,atrim=duration=3.5,"),
+        (0.2, "", "atempo=1,adelay=delays=300:all=1,asetpts=N/SR/TB,atrim=duration=3.5,"),
     ],
 )
 def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_이전까지_외부_녹음으로_채운다(
     external_start: float,
-    expected_seek: str,
+    expected_cut: str,
     expected_external: str,
 ) -> None:
     plan = RenderPlan(
@@ -1429,10 +1521,11 @@ def test_폴백_명령은_처음부터_일치한_구간을_카메라_오디오_�
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert f"{expected_seek}-f concat -safe 0 -i concat.txt" in joined
+    assert "-i clip.mov -f concat -safe 0 -i concat.txt" in joined
+    assert f"[1:a:0]{expected_cut}volume=" in joined
     assert expected_external in joined
     assert "[0:a:0]adelay=delays=500:all=1,asetpts=N/SR/TB,atrim=start=3.45:end=30," in joined
-    assert joined.count("atrim=start=") == 1
+    assert joined.count(":end=") == 1
 
 
 @pytest.mark.parametrize("mode", [RenderMode.REPLACE, RenderMode.MIX, RenderMode.FALLBACK])
@@ -1449,7 +1542,8 @@ def test_카메라_오디오가_입력과_함께_시작하면_지연_필터를_�
 
     joined = " ".join(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
 
-    assert "-ss 0.2 -f concat" in joined
+    assert "-i clip.mov -f concat" in joined
+    assert "[1:a:0]atrim=start=0.2,asetpts=PTS-STARTPTS," in joined
     assert "adelay" not in joined
 
 
@@ -1790,3 +1884,304 @@ def test_렌더러는_영상_복사가_실패하면_재인코딩하지_않고_�
     assert mocked_run.call_count == 1
     assert not plan.output_path.exists()
     assert list((tmp_path / "replace").iterdir()) == []
+
+
+_RECORDING_READ_ERRORS = [
+    pytest.param("[in#1/concat @ 0x1] Error during demuxing: Input/output error", id="read"),
+    pytest.param("[in#1/concat @ 0x1] Impossible to open 'part 2.wav'", id="open"),
+    pytest.param("[concat @ 0x1] Impossible to open 'part 2.wav'", id="open-ffmpeg-8"),
+    pytest.param("[in#1 @ 0x1] Impossible to open 'part 1.wav'", id="open-first"),
+]
+
+
+class _RecordingReads:
+    """렌더 결과와, 읽기 오류를 확인하려고 녹음만 다시 읽은 결과를 차례로 돌려주는 FFmpeg 대역."""
+
+    def __init__(
+        self,
+        *rereads: tuple[float | None, str],
+        render_stderr: str = "[in#1/concat @ 0x1] Error during demuxing: Input/output error",
+        render_returncode: int = 0,
+        last_packet: str = "",
+    ) -> None:
+        self.rereads = list(rereads)
+        self.render_stderr = render_stderr
+        self.render_returncode = render_returncode
+        self.last_packet = last_packet
+        self.renders: list[list[str]] = []
+        self.reread_commands: list[list[str]] = []
+
+    def __call__(self, command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if command[0] == "ffprobe":
+            return CompletedProcess(command, 0, self.last_packet, "")
+        if command[-1].endswith(".mp4"):
+            self.renders.append(command)
+            Path(command[-1]).write_bytes(b"rendered")
+            return CompletedProcess(command, self.render_returncode, "", self.render_stderr)
+        assert timeout is not None
+        self.reread_commands.append(command)
+        seconds, stderr = self.rereads.pop(0)
+        progress = "N/A" if seconds is None else str(round(seconds * 1_000_000))
+        return CompletedProcess(command, 0, f"out_time_us=0\nout_time_us={progress}\nprogress=end\n", stderr)
+
+
+_REREAD_ERROR = "[in#0/concat @ 0x2] Error during demuxing: Input/output error"
+
+
+def _render_with(reads: _RecordingReads, plan: RenderPlan) -> Path:
+    renderer = FFmpegRenderer()
+    with patch.object(renderer, "_run", side_effect=reads):
+        return renderer.render(plan)
+
+
+@pytest.mark.parametrize("stderr", _RECORDING_READ_ERRORS)
+def test_렌더러는_녹음을_끝까지_읽지_못한_결과를_공개하지_않는다(tmp_path: Path, stderr: str) -> None:
+    # FFmpeg는 녹음을 읽다 실패해도 입력이 끝난 것으로 보고 종료 코드 0을 내며, 남은 구간은 apad가 무음으로 채운다.
+    output = tmp_path / "clip.mp4"
+    output.write_bytes(b"original")
+    plan = RenderPlan(_video(), _session(), output, 0, 1, overwrite=True)
+    reads = _RecordingReads((12.0, _REREAD_ERROR), render_stderr=stderr)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(reads, plan)
+
+    assert output.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_렌더러는_다시_연결된_녹음이_정상으로_읽혀도_렌더_중의_읽기_실패를_오류로_남긴다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(_RecordingReads((40.0, "")), plan)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_렌더러는_필요한_구간_뒤의_녹음_오류는_성공으로_처리한다(tmp_path: Path) -> None:
+    # 렌더는 패킷을 미리 읽어 영상이 끝난 뒤의 불량 구간까지 만난다. 영상 30초에 필요한 녹음은 이미 다 읽었다.
+    output = tmp_path / "clip.mp4"
+    reads = _RecordingReads((30.0, _REREAD_ERROR))
+
+    assert _render_with(reads, RenderPlan(_video(), _session(), output, 5, 1)) == output
+
+    [command] = reads.reread_commands
+    assert float(command[command.index("-t") + 1]) > 30
+
+
+def _recording_inputs(command: list[str]) -> list[list[str]]:
+    """녹음을 여는 입력마다, 탐색 위치부터 목록 파일까지의 인자."""
+
+    starts = [index - 1 for index, argument in enumerate(command) if argument == "concat"]
+    return [
+        command[start - 2 if command[start - 2] == "-ss" else start : command.index("-i", start) + 2]
+        for start in starts
+    ]
+
+
+@pytest.mark.parametrize("external_start", [0, 2.5, 7.35])
+def test_렌더러는_렌더와_같은_위치부터_녹음을_다시_읽는다(tmp_path: Path, external_start: float) -> None:
+    # 다른 위치에서 읽으면 렌더가 지나지 않은 녹음의 손상이나 탐색 거부 때문에 판정이 달라진다.
+    reads = _RecordingReads((30.0, _REREAD_ERROR))
+
+    _render_with(reads, RenderPlan(_video(), _session(), tmp_path / "clip.mp4", external_start, 1))
+
+    [render], [reread] = reads.renders, reads.reread_commands
+    assert _recording_inputs(reread) == _recording_inputs(render)
+
+
+def test_렌더러는_속도_보정과_앞_무음을_반영한_길이만큼_녹음을_읽었는지_확인한다(tmp_path: Path) -> None:
+    # 카메라 오디오가 2초 늦게 시작하고 녹음이 0초부터 일치하면 앞 2초는 무음이고 28초만 1.01배속으로 읽는다.
+    plan = RenderPlan(_video(audio_start_seconds=2), _session(), tmp_path / "clip.mp4", 0, 1.01)
+
+    _render_with(_RecordingReads((28.28, _REREAD_ERROR)), plan)
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(_RecordingReads((28.2, _REREAD_ERROR)), replace(plan, overwrite=True))
+
+
+def _two_segment_fallback(output: Path) -> RenderPlan:
+    session = _session()
+    segments = (RenderSegment(session, 0, 10, 10, 1), RenderSegment(session, 15, 40, 10, 1))
+    return RenderPlan(_video(), session, output, 0, 1, mode=RenderMode.FALLBACK, segments=segments)
+
+
+@pytest.mark.parametrize(
+    ("read_seconds", "succeeds"),
+    [pytest.param(10.0, True, id="after-segment"), pytest.param(4.0, False, id="inside-segment")],
+)
+def test_fallback은_오류가_난_구간의_녹음만_다시_읽어_확인한다(
+    tmp_path: Path,
+    read_seconds: float,
+    succeeds: bool,
+) -> None:
+    plan = _two_segment_fallback(tmp_path / "clip.mp4")
+    stderr = "[in#2/concat @ 0x1] Error during demuxing: Input/output error"
+    reads = _RecordingReads((read_seconds, _REREAD_ERROR), render_stderr=stderr)
+
+    if succeeds:
+        assert _render_with(reads, plan) == plan.output_path
+    else:
+        with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+            _render_with(reads, plan)
+
+    _, second_input = _recording_inputs(reads.renders[0])
+    assert [_recording_inputs(command) for command in reads.reread_commands] == [[second_input]]
+
+
+@pytest.mark.parametrize("rereads", [((20.0, ""), (10.0, _REREAD_ERROR)), ((10.0, _REREAD_ERROR), (20.0, ""))])
+def test_fallback은_다른_구간의_반복되는_오류가_있어도_잠시_끊긴_구간을_오류로_남긴다(
+    tmp_path: Path,
+    rereads: tuple[tuple[float, str], tuple[float, str]],
+) -> None:
+    stderr = "\n".join(f"[in#{number}/concat @ 0x1] Error during demuxing: Input/output error" for number in (1, 2))
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(
+            _RecordingReads(*rereads, render_stderr=stderr),
+            _two_segment_fallback(tmp_path / "clip.mp4"),
+        )
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("second_read_seconds", "succeeds"),
+    [pytest.param(10.0, True, id="after-segment"), pytest.param(4.0, False, id="inside-segment")],
+)
+def test_fallback은_어느_구간의_오류인지_모르면_모든_구간을_확인한다(
+    tmp_path: Path,
+    second_read_seconds: float,
+    succeeds: bool,
+) -> None:
+    plan = _two_segment_fallback(tmp_path / "clip.mp4")
+    stderr = "[concat @ 0x1] Impossible to open 'part 2.wav'"
+    reads = _RecordingReads((20.0, ""), (second_read_seconds, _REREAD_ERROR), render_stderr=stderr)
+
+    if succeeds:
+        assert _render_with(reads, plan) == plan.output_path
+    else:
+        with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+            _render_with(reads, plan)
+
+    first_input, second_input = _recording_inputs(reads.renders[0])
+    assert [_recording_inputs(command) for command in reads.reread_commands] == [[first_input], [second_input]]
+
+
+def test_렌더러는_녹음을_읽지_못한_하드웨어_렌더를_libx265로_다시_시도하지_않는다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads((None, _REREAD_ERROR), render_returncode=1)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(reads, plan)
+
+    assert len(reads.renders) == 1
+
+
+def test_렌더러는_libx265_렌더에서도_녹음을_끝까지_읽었는지_확인한다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads((12.0, _REREAD_ERROR))
+    renderer = FFmpegRenderer()
+
+    def run(command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if "hevc_videotoolbox" in command:
+            return CompletedProcess(command, 1, "", "hardware failed")
+        return reads(command, timeout)
+
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(RenderError, match="Recorder audio could not be read to the end"),
+    ):
+        renderer.render(plan)
+
+    assert "libx265" in reads.renders[0]
+
+
+def test_렌더러는_음량_안전_렌더에서_녹음을_읽지_못하면_음량_보고서와_함께_실패한다(tmp_path: Path) -> None:
+    analyzer = MagicMock(spec=FFmpegAudioAnalyzer)
+    analyzer.measure_render_input.return_value = _audio_metrics(integrated_loudness_lufs=-20.0, true_peak_dbtp=-6.0)
+    renderer = FFmpegRenderer(audio_analyzer=analyzer)
+    plan = replace(
+        RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1),
+        audio_level_policy=_audio_level_policy(),
+    )
+
+    with (
+        patch.object(renderer, "_run", side_effect=_RecordingReads((12.0, _REREAD_ERROR))),
+        pytest.raises(AudioLevelRenderError, match="Recorder audio could not be read to the end") as error,
+    ):
+        renderer.render_with_report(plan)
+
+    assert error.value.report.validation_failures[0].startswith("render error: Recorder audio could not be read")
+    analyzer.measure_output.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param("", id="clean"),
+        pytest.param("[in#0/mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] Error during demuxing: Invalid data", id="camera-demux"),
+        pytest.param("[aist#1:0/mp3 @ 0x1] [dec:mp3float @ 0x2] Error submitting packet to decoder", id="decoder"),
+    ],
+)
+def test_렌더러는_녹음_읽기_오류가_없으면_녹음을_다시_읽지_않는다(tmp_path: Path, stderr: str) -> None:
+    recording = tmp_path / "REC.wav"
+    recording.write_bytes(b"audio")
+    session = RecordingSession("session-001", (AudioChunk(recording, 60, 48_000, 2, "pcm_s16le", None),))
+    plan = RenderPlan(_video(), session, tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads(render_stderr=stderr)
+
+    assert _render_with(reads, plan).read_bytes() == b"rendered"
+
+    assert reads.reread_commands == []
+
+
+def test_렌더러는_FFmpeg_오류_형식을_몰라도_사라진_녹음은_읽기_실패로_본다(tmp_path: Path) -> None:
+    session = RecordingSession("session-001", (AudioChunk(tmp_path / "gone.wav", 60, 48_000, 2, "pcm_s16le", None),))
+    plan = RenderPlan(_video(), session, tmp_path / "clip.mp4", 0, 1)
+
+    with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+        _render_with(_RecordingReads(render_stderr="[input 1] read failed"), plan)
+
+
+def test_렌더러는_녹음을_다시_읽는_시간이_제한을_넘으면_읽기_실패로_본다(tmp_path: Path) -> None:
+    plan = RenderPlan(_video(), _session(), tmp_path / "clip.mp4", 0, 1)
+    reads = _RecordingReads()
+
+    def run(command: list[str], timeout: float | None = None) -> CompletedProcess[str]:
+        if timeout is not None:
+            raise TimeoutExpired(command, timeout)
+        return reads(command)
+
+    renderer = FFmpegRenderer()
+    with (
+        patch.object(renderer, "_run", side_effect=run),
+        pytest.raises(RenderError, match="Recorder audio could not be read to the end"),
+    ):
+        renderer.render(plan)
+
+
+@pytest.mark.parametrize(
+    ("trailing_bytes", "succeeds"),
+    [
+        pytest.param(6, True, id="partial-header"),
+        pytest.param(0, False, id="clean-end"),
+        pytest.param(7, False, id="unread-frame"),
+    ],
+)
+def test_ADTS_녹음_끝에_프레임_머리_일부만_남은_오류는_성공으로_처리한다(
+    tmp_path: Path,
+    trailing_bytes: int,
+    succeeds: bool,
+) -> None:
+    # ADTS는 길이가 추정값이라 실제 녹음이 먼저 끝나도 정상이다. 끝에 남은 7바이트 미만에는 소리가 없다.
+    recording = tmp_path / "REC.aac"
+    recording.write_bytes(bytes(1_000 + trailing_bytes))
+    session = RecordingSession("session-001", (AudioChunk(recording, 60, 48_000, 2, "aac", None),))
+    output = tmp_path / "clip.mp4"
+    reads = _RecordingReads((28.0, _REREAD_ERROR), last_packet="0,300\n700,300\n")
+
+    if succeeds:
+        assert _render_with(reads, RenderPlan(_video(), session, output, 30, 1)) == output
+    else:
+        with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
+            _render_with(reads, RenderPlan(_video(), session, output, 30, 1))

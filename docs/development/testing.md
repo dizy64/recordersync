@@ -28,7 +28,9 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_check_markdown_links.py` | 로컬 링크, 외부 URL, 코드 블록, 저장소 이탈, CLI 오류 목록 |
 | `test_check_release_version.py` | 프로젝트·패키지·잠금 파일·태그 일치, 다음 버전 계산과 중복 반영 방지 |
 | `test_report_json_schema.py` | Draft 2020-12 적합성, 실제 payload, 문서 예시, 잘못된 상태·미지 필드 거부 |
+| `e2e/test_unreadable_recording.py` | 형식·렌더 방식별 녹음 읽기 실패의 오류 처리와 기존 결과 보존, 손상·무음 녹음의 성공 유지 |
 | `e2e/test_cli_pipeline.py` | 분할 WAV, 세로 해상도/FPS, VFR 프레임 타임스탬프, conservative/auto 안전 mix·다중 구간 fallback 렌더, 반복 끝 구간 drift 차단 |
+| `e2e/test_recording_seek.py` | 형식별 녹음 탐색 결과와 처음부터 디코딩한 소리의 일치, 뒤쪽 구간의 읽기량, 추정 길이 조각 |
 
 새 테스트 파일을 추가하거나 책임이 바뀌면 이 지도만 갱신한다.
 
@@ -83,10 +85,12 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 매니페스트 경로가 임시 디렉터리가 아닌 절대 원본 경로인가
 - replace에 `amix`가 없고 mix에는 보수 기본값 또는 요청한 카메라/외부 볼륨, HPF, `amix normalize=0`이 있는가
 - fallback이 일치 구간마다 올바른 세션 concat 입력을 쓰고 나머지는 카메라음인가
+- 녹음을 읽는 모든 렌더·분석 명령이 3초 이상 앞선 정수 초로 탐색해 읽고 그만큼 버리며, 0초부터 읽을 때는 `-ss`를 넣지 않는가
 - 다중 구간 경계를 기본 50ms crossfade로 연결하고 출력 길이를 영상에 맞추는가
 - fallback에 카메라 오디오가 없거나 구간이 겹치면 렌더 전에 거부하는가
 - VideoToolbox 실패 후 libx265 명령을 만드는가
 - 소프트웨어 폴백도 실패하면 최종 파일이 남지 않는가
+- 종료 코드가 0이어도 녹음 입력의 읽기 오류로 소리가 빠졌으면 결과를 공개하지 않고 libx265로 다시 시도하지 않는가. 다시 읽을 때 재현되지 않는 오류도 실패로 남기고, 필요한 구간 뒤의 오류·카메라 오류·디코딩 오류는 성공으로 두는가
 - 기존 출력이 `--overwrite` 없이 보존되는가
 - 기본 출력명에 자동 suffix가 없고 명시한 prefix/suffix만 적용되는가
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
@@ -206,6 +210,8 @@ VideoToolbox가 없는 CI에서는 재인코딩이 libx265로 실행된다. 재�
 
 `bash scripts/test-e2e.sh`가 다음을 자동 검증한다.
 
+- WAV·AIFF·FLAC·M4A·MP3 녹음의 시작 직후, 조각 경계 앞뒤, 경계를 걸치는 구간, 세션 끝, 단일 조각에서 탐색해 읽은 PCM이 처음부터 디코딩한 PCM과 같은가. 뒤쪽 구간을 렌더할 때 앞 조각의 패킷을 읽지 않는가. FFmpeg가 해당 탐색을 거부하는 버전이면 M4A·MP3의 읽기량 검증만 건너뛴다
+- 앞 조각의 `duration`이 추정값인 MP3 녹음에서도 매칭한 조각의 소리를 읽는가
 - 두 조각이 한 세션이 되는가
 - 시작점이 약 3.00초인가
 - 기본 임계값에서 `matched`인가
@@ -218,6 +224,7 @@ VideoToolbox가 없는 CI에서는 재인코딩이 libx265로 실행된다. 재�
 - 첫 트랙이 6초 늦고 두 번째 트랙이 기본값인 MKV에서 CLI와 공개 Python API가 모두 첫 트랙으로 매칭하고, replace 출력의 외부 녹음 클릭이 흰 프레임과 반 프레임 안에 맞는가 두 번째가 무음 기본 트랙인 경우 mix와 fallback에서 첫 트랙의 카메라음 표식이 남는가
 - Opus pre-skip이 처음 네 패킷을 모두 건너뛰는 WebM에서 외부 녹음 클릭과 흰 프레임이 반 프레임 안에 맞는가
 - 회전·상하 반전 display matrix, HLG, BT.601 원본은 `auto`에서 재인코딩되고, `copy`에서는 출력 없이 `error`가 되는가
+- WAV·AIFF·FLAC·M4A·MP3·ADTS 녹음의 다음 조각이 사라지면 replace, mix, fallback, 음량 안전, 재인코딩 모두 `--overwrite` 대상이던 기존 결과를 보존하고 오류를 내는가. 렌더가 끝나기 전에 조각이 돌아와도 오류인가. 영상이 끝난 뒤의 조각이 사라졌거나, 헤더를 마무리하지 못한 WAV, 잘린 녹음, 손상된 카메라, 무음 녹음은 성공하는가
 - `encode`가 회전·HLG 원본에 기존 변환을 적용하고, full range 8-bit 원본의 Y 값을 10-bit limited range로 실제 변환하는가
 - 원본/외부 볼륨 override와 HP80 mix가 합산 뒤 static gain·AAC 재검증을 통과하는가
 - auto dry-run이 두 원본을 float로 측정하고 렌더 없이 `mix_recommendation`만 보고하는가
