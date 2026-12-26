@@ -342,11 +342,9 @@ class RecorderSyncPipeline:
             sessions = tuple(group_recording_sessions(chunks, gap_seconds=session_gap_seconds))
             if progress_callback is not None:
                 progress_callback("audio", 0, len(sessions), "")
-            chunk_features = decoder.map(
-                self.tools.extract_chunk_features, [chunk for session in sessions for chunk in session.chunks]
-            )
-            for index, session in enumerate(sessions, start=1):
-                timelines.append(self.tools.build_session_timeline(session, chunk_features))
+            chunk_features = [decoder.map(self.tools.extract_chunk_features, session.chunks) for session in sessions]
+            for index, (session, decoded_chunks) in enumerate(zip(sessions, chunk_features, strict=True), start=1):
+                timelines.append(self.tools.build_session_timeline(session, list(decoded_chunks)))
                 if progress_callback is not None:
                     progress_callback("audio", index, len(sessions), session.id)
 

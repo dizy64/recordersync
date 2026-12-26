@@ -585,6 +585,15 @@ def test_세션_타임라인_생성은_청크_특징을_이어붙인다() -> Non
     assert timeline.hop_seconds == pytest.approx(0.05)
 
 
+@pytest.mark.parametrize("feature_count", [0, 1, 3])
+def test_세션_타임라인_생성은_조각_수와_다른_특징을_거부한다(feature_count: int) -> None:
+    chunks = tuple(AudioChunk(Path(name), 0.5, 48_000, 2, "pcm_f32le", None) for name in ("a.wav", "b.wav"))
+    chunk_features = [np.ones((6, 10), dtype=np.float32)] * feature_count
+
+    with pytest.raises(ValueError, match="one feature array per session chunk"):
+        FFmpegTools().build_session_timeline(RecordingSession("session-001", chunks), chunk_features)
+
+
 def test_세션_타임라인_생성은_논리_오프셋_보존을_위해_각_청크를_채운다() -> None:
     tools = FFmpegTools()
     session = RecordingSession(

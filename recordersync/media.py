@@ -7,11 +7,10 @@ import math
 import os
 import stat
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -511,15 +510,16 @@ class FFmpegTools:
         return extracted[:, :expected_frames]
 
     def build_session_timeline(
-        self, session: RecordingSession, chunk_features: Iterator[FloatArray] | None = None
+        self, session: RecordingSession, chunk_features: Sequence[FloatArray] | None = None
     ) -> FeatureTimeline:
-        """조각 특징을 이어 붙인다. 미리 디코딩했으면 chunk_features에서 이 세션의 조각 수만큼 꺼내 쓴다."""
+        """조각 특징을 이어 붙인다. 미리 디코딩했으면 이 세션의 조각 순서대로 chunk_features에 넘긴다."""
 
         if chunk_features is None:
-            chunk_features = map(self.extract_chunk_features, session.chunks)
-        features = list(islice(chunk_features, len(session.chunks)))
+            chunk_features = [self.extract_chunk_features(chunk) for chunk in session.chunks]
+        if len(chunk_features) != len(session.chunks):
+            raise ValueError("chunk_features must have one feature array per session chunk")
         return FeatureTimeline(
             session_id=session.id,
-            features=np.concatenate(features, axis=1).astype(np.float32, copy=False),
+            features=np.concatenate(chunk_features, axis=1).astype(np.float32, copy=False),
             hop_seconds=FEATURE_HOP_SECONDS,
         )

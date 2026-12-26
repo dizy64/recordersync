@@ -59,10 +59,12 @@ def match_videos(
     """렌더 부작용 없이 여러 영상을 외부 녹음 세션에 독립 매칭한다."""
 
     resolved_tools = tools or FFmpegTools()
-    chunks = [chunk for session in sessions for chunk in session.chunks]
-    with decode_executor([chunk.path for chunk in chunks]) as decoder:
-        chunk_features = decoder.map(resolved_tools.extract_chunk_features, chunks)
-        timelines = [resolved_tools.build_session_timeline(session, chunk_features) for session in sessions]
+    with decode_executor([chunk.path for session in sessions for chunk in session.chunks]) as decoder:
+        chunk_features = [decoder.map(resolved_tools.extract_chunk_features, session.chunks) for session in sessions]
+        timelines = [
+            resolved_tools.build_session_timeline(session, list(decoded_chunks))
+            for session, decoded_chunks in zip(sessions, chunk_features, strict=True)
+        ]
     matcher = SessionMatcher(timelines, options)
     matches: list[AudioMatch] = []
     with decode_executor(video_paths) as decoder:
