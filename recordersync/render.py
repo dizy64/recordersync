@@ -27,7 +27,7 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
-from recordersync.decoding import run_command
+from recordersync.decoding import CommandStalledError, run_command
 from recordersync.media import (
     SUPPORTED_VIDEO_EXTENSIONS,
     VideoInfo,
@@ -48,6 +48,10 @@ from recordersync.video_processing import (
 
 class RenderError(RuntimeError):
     """하드웨어와 소프트웨어 렌더가 모두 실패한 경우."""
+
+
+class RenderStalledError(RenderError):
+    """오래 진행하지 않은 FFmpeg를 끝낸 경우."""
 
 
 class AudioLevelRenderError(RenderError):
@@ -1065,6 +1069,19 @@ class RenderedOutput:
     audio_levels: AudioLevelReport | None = None
 
 
+def _run_ffmpeg(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return run_command(command, timeout=timeout)
+    except CommandStalledError as exc:
+        raise RenderStalledError(str(exc)) from exc
+
+
+def _analysis_failure(summary: str, error: Exception) -> str:
+    """음량 분석 실패의 사유. 멈춘 FFmpeg는 할 일이 다르므로 리포트의 `reason`에서 바로 구분되게 한다."""
+
+    return str(error) if isinstance(error, RenderStalledError) else summary
+
+
 class FFmpegAudioAnalyzer:
     """FFmpeg EBU R128과 ffprobe를 이용한 렌더 전후 오디오 측정기."""
 
@@ -1079,7 +1096,7 @@ class FFmpegAudioAnalyzer:
 
     @staticmethod
     def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
-        return run_command(command)
+        return _run_ffmpeg(command)
 
     @staticmethod
     def _decoder_error(result: subprocess.CompletedProcess[str]) -> str | None:
@@ -1262,7 +1279,7 @@ class FFmpegRenderer:
 
     @staticmethod
     def _run(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
-        return run_command(command, timeout=timeout)
+        return _run_ffmpeg(command, timeout)
 
     def render(self, plan: RenderPlan) -> Path:
         return self.render_with_report(plan).output_path
@@ -1290,7 +1307,7 @@ class FFmpegRenderer:
             raise RenderError(f"Source video could not be read to the end: {stderr}")
 
     def _video_error_repeats(self, plan: RenderPlan) -> bool:
-        # 렌더가 읽은 만큼 다시 읽으므로 큰 영상이 새로 실패하지 않도록 렌더처럼 시간을 제한하지 않는다.
+        # 렌더가 읽은 만큼 다시 읽으므로 큰 영상이 새로 실패하지 않도록 렌더처럼 전체 시간을 제한하지 않는다.
         check = self._run(self.command_builder.build_video_check(plan))
         return check.returncode != 0 or _has_video_error(check.stderr, 0)
 
@@ -1440,7 +1457,7 @@ class FFmpegRenderer:
                             validation_failures=(f"input analysis error: {exc}",),
                         )
                         raise AudioLevelRenderError(
-                            "Input audio analysis failed",
+                            _analysis_failure("Input audio analysis failed", exc),
                             audio_levels,
                         ) from exc
                     decision = decide_static_gain(input_metrics, plan.audio_level_policy)
@@ -1487,7 +1504,7 @@ class FFmpegRenderer:
                             validation_failures=(f"decoder error: {exc}",),
                         )
                         raise AudioLevelRenderError(
-                            "Final AAC validation failed",
+                            _analysis_failure("Final AAC validation failed", exc),
                             failed_report,
                         ) from exc
                     policy = audio_levels.policy

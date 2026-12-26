@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
@@ -17,6 +19,7 @@ from recordersync.audio_levels import (
     AudioLevelPolicy,
     OutputChannelLayout,
 )
+from recordersync.decoding import STALLED_REASON, CommandStalledError
 from recordersync.media import VideoInfo
 from recordersync.mix_analysis import FFmpegMixAnalyzer, MixSource
 from recordersync.models import AudioChunk, AudioMatch, AudioMatchSegment, MatchStatus, RecordingSession
@@ -31,6 +34,7 @@ from recordersync.render import (
     RenderMode,
     RenderPlan,
     RenderSegment,
+    RenderStalledError,
     _ffmpeg_version,
     build_concat_manifest,
     build_render_plan,
@@ -2472,3 +2476,60 @@ def test_렌더러는_음량_안전_렌더에서_원본_영상을_읽지_못하�
 
     assert error.value.report.validation_failures[0].startswith(f"render error: {_UNREAD_VIDEO}")
     analyzer.measure_output.assert_not_called()
+
+
+def _stalled_when(stalled: Callable[[list[str]], bool]) -> Callable[..., CompletedProcess[str]]:
+    """stalled에 맞는 명령은 쓰던 출력을 남긴 채 멈추고, 나머지는 카메라 읽기 오류를 남기며 끝나는 FFmpeg 대역."""
+
+    def run(command: list[str], *, timeout: float | None = None) -> CompletedProcess[str]:
+        if command[-1].endswith(".mp4") and "-movflags" in command:
+            Path(command[-1]).write_bytes(b"partial")
+        if stalled(command):
+            raise CommandStalledError
+        return CompletedProcess(command, 0, "", _CAMERA_READ_ERROR)
+
+    return run
+
+
+@pytest.mark.parametrize("copy", [pytest.param(True, id="copy"), pytest.param(False, id="encode")])
+@pytest.mark.parametrize("stalled_output", ["mp4", "null"], ids=["render", "video-check"])
+def test_렌더러는_멈춘_FFmpeg를_libx265로_다시_시도하지_않고_기존_결과를_보존한다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: bool, stalled_output: str
+) -> None:
+    plan = _source_plan(tmp_path, copy=copy)
+    plan.output_path.parent.mkdir()
+    plan.output_path.write_bytes(b"original")
+    run = MagicMock(side_effect=_stalled_when(lambda command: ("null" in command) == (stalled_output == "null")))
+    monkeypatch.setattr("recordersync.render.run_command", run)
+
+    with pytest.raises(RenderStalledError, match=re.escape(STALLED_REASON)):
+        FFmpegRenderer().render(plan)
+
+    assert run.call_count == (1 if stalled_output == "mp4" else 2)
+    assert plan.output_path.read_bytes() == b"original"
+    assert list(plan.output_path.parent.iterdir()) == [plan.output_path]
+
+
+@pytest.mark.parametrize("stalled_step", ["input-analysis", "render", "output-analysis"])
+def test_음량_안전_렌더는_어느_단계에서_멈춰도_사유와_음량_보고서를_함께_남긴다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stalled_step: str
+) -> None:
+    plan = replace(_source_plan(tmp_path), audio_level_policy=_audio_level_policy())
+    analyzer = FFmpegAudioAnalyzer()
+    metrics = _audio_metrics(integrated_loudness_lufs=-20.0, true_peak_dbtp=-6.0)
+    if stalled_step != "input-analysis":
+        monkeypatch.setattr(analyzer, "measure_render_input", lambda *arguments: metrics)
+    stalls = {
+        "input-analysis": lambda command: "null" in command,
+        "render": lambda command: "-movflags" in command,
+        "output-analysis": lambda command: command[0] == "ffprobe",
+    }
+    monkeypatch.setattr("recordersync.render.run_command", _stalled_when(stalls[stalled_step]))
+    monkeypatch.setattr("recordersync.render.reads_to_end", lambda source: True)
+
+    with pytest.raises(AudioLevelRenderError) as error:
+        FFmpegRenderer(audio_analyzer=analyzer).render_with_report(plan)
+
+    assert str(error.value) == STALLED_REASON
+    assert STALLED_REASON in error.value.report.validation_failures[0]
+    assert list(plan.output_path.parent.iterdir()) == []

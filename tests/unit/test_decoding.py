@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import signal
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ from recordersync.matching import FloatArray, MatchOptions, SessionMatcher
 from recordersync.media import FFmpegTools, MediaError, VideoInfo
 from recordersync.models import AudioChunk, AudioMatch, MatchStatus
 from recordersync.pipeline import AnalysisBundle, RecorderSyncPipeline
+from recordersync.process_activity import StallPolicy
 from recordersync.sessions import group_recording_sessions
 
 CHUNK_FRAMES = 400
@@ -388,6 +390,130 @@ def test_명령_실행은_제한_시간을_넘기면_명령을_끝낸다(run: Ca
         run([sys.executable, "-c", "import time; time.sleep(60)"])
 
     assert time.monotonic() - started_at < 30
+
+
+_run_streaming = partial(run_streaming, on_output=bytes, block_bytes=1, timeout=60)
+
+
+@pytest.fixture
+def short_stall_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        decoding, "_STALL_POLICY", StallPolicy(limit_seconds=1.0, min_cpu_seconds=0.05, check_seconds=0.05)
+    )
+
+
+@pytest.fixture
+def python_command(tmp_path: Path) -> Callable[[str], list[str]]:
+    """본문을 실행하는 명령. 실행한 프로세스 번호는 `pid` 파일에, 본문이 쓰는 `file`은 `data` 파일에 남는다."""
+
+    def create(body: str) -> list[str]:
+        setup = (
+            "import os, signal, sys, time\n"
+            f"print(os.getpid(), file=open({str(tmp_path / 'pid')!r}, 'w'), flush=True)\n"
+            f"file = open({str(tmp_path / 'data')!r}, 'w+b', buffering=0)\n"
+        )
+        return [sys.executable, "-c", setup + body]
+
+    return create
+
+
+@pytest.mark.usefixtures("short_stall_limit")
+@pytest.mark.parametrize(
+    ("run", "body"),
+    [
+        pytest.param(decoding.run_command, "time.sleep(60)", id="처음부터"),
+        pytest.param(_run_streaming, "time.sleep(60)", id="출력을_나눠_읽는_명령"),
+        pytest.param(
+            decoding.run_command,
+            "file.write(bytes(100_000)); print('warning', file=sys.stderr); time.sleep(60)",
+            id="쓰던_도중",
+        ),
+        pytest.param(
+            decoding.run_command,
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+            id="종료_신호를_무시",
+        ),
+        # 멈춘 FFmpeg도 주기적으로 깨어나 진행 상황을 확인한다.
+        pytest.param(decoding.run_command, "for _ in range(6000): time.sleep(0.01)", id="깨어나기만_반복"),
+    ],
+)
+def test_명령_실행은_진행이_없는_명령을_끝낸다(
+    tmp_path: Path, run: Callable[[list[str]], object], python_command: Callable[[str], list[str]], body: str
+) -> None:
+    started_at = time.monotonic()
+
+    with pytest.raises(decoding.CommandStalledError):
+        run(python_command(body))
+
+    assert time.monotonic() - started_at < 30
+    assert not _is_running(int((tmp_path / "pid").read_text()))
+
+
+@pytest.mark.usefixtures("short_stall_limit")
+@pytest.mark.parametrize(
+    ("run", "step"),
+    [
+        pytest.param(decoding.run_command, "file.read(1); time.sleep(0.2)", id="느리게_읽음"),
+        pytest.param(_run_streaming, "file.read(1); time.sleep(0.2)", id="출력을_나눠_읽는_명령"),
+        pytest.param(decoding.run_command, "file.write(b'x'); time.sleep(0.2)", id="느리게_씀"),
+        # 색인을 앞으로 옮길 때처럼 출력 파일의 크기는 그대로다.
+        pytest.param(
+            decoding.run_command,
+            "file.seek(step); file.write(b'x'); time.sleep(0.2)",
+            id="크기가_그대로인_파일을_고쳐_씀",
+        ),
+        pytest.param(
+            decoding.run_command,
+            "end = time.monotonic() + 0.2\n    while time.monotonic() < end: pass",
+            id="계산만_함",
+        ),
+    ],
+)
+def test_명령_실행은_느려도_진행하는_명령을_끝까지_기다린다(
+    run: Callable[[list[str]], object], python_command: Callable[[str], list[str]], step: str
+) -> None:
+    started_at = time.monotonic()
+
+    run(python_command(f"file.write(bytes(100)); file.seek(0)\nfor step in range(8):\n    {step}"))
+
+    assert time.monotonic() - started_at > 1.5, "기준 시간보다 오래 걸리는 명령이어야 한다"
+
+
+@pytest.mark.usefixtures("short_stall_limit")
+def test_명령_실행은_사용자가_멈춰_둔_명령을_끝내지_않는다(
+    tmp_path: Path, python_command: Callable[[str], list[str]]
+) -> None:
+    pid_file = tmp_path / "pid"
+
+    def resume() -> None:
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            time.sleep(0.01)
+        time.sleep(2)
+        os.kill(int(pid_file.read_text()), signal.SIGCONT)
+
+    resuming = threading.Thread(target=resume)
+    resuming.start()
+
+    decoding.run_command(python_command("os.kill(os.getpid(), signal.SIGSTOP)"))
+
+    resuming.join()
+
+
+@pytest.mark.usefixtures("short_stall_limit")
+def test_명령_실행은_끝내도_사라지지_않는_명령을_계속_기다리지_않는다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_command: Callable[[str], list[str]]
+) -> None:
+    # 응답 없는 디스크를 기다리는 프로세스는 SIGKILL을 받아도 디스크가 답할 때까지 남는다.
+    monkeypatch.setattr(decoding, "_KILL_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(subprocess.Popen, "kill", lambda process: None)
+    started_at = time.monotonic()
+
+    try:
+        with pytest.raises(decoding.CommandStalledError):
+            decoding.run_command(python_command("time.sleep(30)"))
+        assert time.monotonic() - started_at < 15
+    finally:
+        os.kill(int((tmp_path / "pid").read_text()), signal.SIGKILL)
 
 
 def _paths_on(devices: list[int | None]) -> list[Path]:
