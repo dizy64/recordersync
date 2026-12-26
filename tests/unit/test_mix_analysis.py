@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
@@ -10,14 +13,17 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from recordersync.audio_levels import AudioLevelMetrics
+from recordersync.decoding import InputLostError, interruptible_executor
 from recordersync.media import VideoInfo
 from recordersync.mix_analysis import (
     FFmpegMixAnalyzer,
     MixRecommendation,
     MixSource,
     MixSourceMetrics,
+    SpectralMetrics,
     analyze_spectral_metrics,
     recommend_auto_mix,
 )
@@ -102,6 +108,18 @@ def _successful_analysis() -> CompletedProcess[bytes]:
     time = np.arange(sample_rate, dtype=np.float32) / sample_rate
     samples = np.sin(2 * np.pi * 440 * time).astype("<f4")
     return CompletedProcess(["ffmpeg"], 0, samples.tobytes(), _ebur128_summary())
+
+
+def _ffmpeg_results(*results: CompletedProcess[bytes]) -> AbstractContextManager[object]:
+    """FFmpeg를 실행하지 않고 results를 차례로 돌려준다."""
+    remaining = iter(results)
+
+    def run(command: list[str], on_output: Callable[[bytearray], None], **options: object) -> tuple[int, str]:
+        result = next(remaining)
+        on_output(bytearray(result.stdout))
+        return result.returncode, result.stderr.decode()
+
+    return patch("recordersync.mix_analysis.run_streaming", side_effect=run)
 
 
 def test_자동_mix는_loudness와_peak중_더_보수적인_감쇠를_선택한다() -> None:
@@ -255,7 +273,7 @@ def test_장시간_자동_mix_분석은_스펙트럼_PCM을_시간축의_대표_
 def test_자동_mix_분석은_FFmpeg_진단의_마지막_세_줄을_실패로_보고한다() -> None:
     failed = CompletedProcess(["ffmpeg"], 1, b"", b"first\nsecond\nthird\nfourth\n")
 
-    with patch("recordersync.mix_analysis.subprocess.run", return_value=failed):
+    with _ffmpeg_results(failed):
         recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
 
     assert recommendation.failures == ("camera analysis error: second | third | fourth",)
@@ -264,10 +282,7 @@ def test_자동_mix_분석은_FFmpeg_진단의_마지막_세_줄을_실패로_�
 def test_자동_mix_분석은_camera_성공_후_external_실패를_구분한다() -> None:
     failed = CompletedProcess(["ffmpeg"], 1, b"", b"external decoder failure")
 
-    with patch(
-        "recordersync.mix_analysis.subprocess.run",
-        side_effect=[_successful_analysis(), failed],
-    ):
+    with _ffmpeg_results(_successful_analysis(), failed):
         recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
 
     assert recommendation.camera is not None
@@ -278,7 +293,7 @@ def test_자동_mix_분석은_camera_성공_후_external_실패를_구분한다(
 def test_자동_mix_분석은_timeout을_영상별_실패로_격리한다() -> None:
     timeout = TimeoutExpired(["ffmpeg"], 1)
 
-    with patch("recordersync.mix_analysis.subprocess.run", side_effect=timeout):
+    with patch("recordersync.mix_analysis.run_streaming", side_effect=timeout):
         recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
 
     assert recommendation.failures == ("camera analysis error: camera analysis timed out",)
@@ -287,7 +302,7 @@ def test_자동_mix_분석은_timeout을_영상별_실패로_격리한다() -> N
 def test_자동_mix_분석은_EBU_R128_요약_누락을_실패로_보고한다() -> None:
     missing_summary = CompletedProcess(["ffmpeg"], 0, _successful_analysis().stdout, b"no summary")
 
-    with patch("recordersync.mix_analysis.subprocess.run", return_value=missing_summary):
+    with _ffmpeg_results(missing_summary):
         recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
 
     assert recommendation.failures == ("camera analysis error: Missing EBU R128 summary",)
@@ -296,12 +311,47 @@ def test_자동_mix_분석은_EBU_R128_요약_누락을_실패로_보고한다()
 def test_자동_mix_분석은_손상된_float_PCM을_실패로_보고한다() -> None:
     malformed_pcm = CompletedProcess(["ffmpeg"], 0, b"\x00", _ebur128_summary())
 
-    with patch("recordersync.mix_analysis.subprocess.run", return_value=malformed_pcm):
+    with _ffmpeg_results(malformed_pcm):
         recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
 
     assert recommendation.failures
     assert recommendation.failures[0].startswith("camera analysis error:")
     assert "buffer size must be a multiple of element size" in recommendation.failures[0]
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_자동_mix_분석은_동시에_실행하다_입력이_끊기면_측정값도_실패도_남기지_않는다(returncode: int) -> None:
+    lost = _ebur128_summary() + b"[in#0/mov @ 0x1] Error during demuxing: Input/output error"
+    cut_analysis = CompletedProcess(["ffmpeg"], returncode, _successful_analysis().stdout, lost)
+
+    with _ffmpeg_results(cut_analysis), interruptible_executor(1) as executor:
+        recommendation = executor.submit(FFmpegMixAnalyzer().recommend, _render_plan())
+
+        with pytest.raises(InputLostError):
+            recommendation.result()
+
+
+def test_자동_mix_분석은_여러_영상을_함께_분석해도_메모리를_많이_쓰는_스펙트럼을_하나씩_계산한다() -> None:
+    active, most_active = 0, 0
+
+    def measure(samples: NDArray[np.float32], *, channels: int, sample_rate: int) -> SpectralMetrics:
+        nonlocal active, most_active
+        active += 1
+        most_active = max(most_active, active)
+        time.sleep(0.02)
+        active -= 1
+        return analyze_spectral_metrics(samples, channels=channels, sample_rate=sample_rate)
+
+    analyses = [_successful_analysis() for _ in range(6)]
+    with (
+        _ffmpeg_results(*analyses),
+        patch("recordersync.mix_analysis.analyze_spectral_metrics", side_effect=measure) as spectral,
+        interruptible_executor(3) as executor,
+    ):
+        list(executor.map(FFmpegMixAnalyzer().recommend, [_render_plan()] * 3))
+
+    assert spectral.call_count == 6
+    assert most_active == 1
 
 
 def test_자동_mix_추천은_gain과_linear_volume의_불일치를_거부한다() -> None:

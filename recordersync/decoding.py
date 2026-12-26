@@ -1,4 +1,4 @@
-"""여러 파일을 동시에 디코딩하는 작업 풀과 도중에 멈출 수 있는 FFmpeg 실행."""
+"""여러 파일을 동시에 처리하는 작업 풀과 도중에 멈출 수 있는 FFmpeg 실행."""
 
 from __future__ import annotations
 
@@ -15,24 +15,42 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 # 12코어에서 8개로 늘려도 더 빨라지지 않았다.
-_MAX_DECODE_WORKERS = 6
+_MAX_WORKERS = 6
 _DISKUTIL_TIMEOUT_SECONDS = 5.0
 _READ_BYTES = 65_536
 _STOP_CHECK_SECONDS = 0.1
+# FFmpeg는 터미널에서 실행되면 키 입력을 받으려고 터미널 설정을 바꾼다. 여러 개를 함께 실행하면 서로 바꾼 설정을
+# 되돌려 배치가 끝난 뒤에도 입력한 글자가 보이지 않는 상태로 남는다.
+_NO_INPUT = subprocess.DEVNULL
+# FFmpeg는 읽는 도중 볼륨이 분리돼도 입력이 끝난 것으로 보고 종료 코드 0으로 끝나며 이 문구만 남긴다.
+DEMUX_ERROR = "Error during demuxing"
 
 
-class _DecodeThread(threading.local):
-    """작업 풀이 자기 스레드에 넣어 두는 중단 신호. 풀 밖에서 디코딩하면 켜지지 않는 기본값을 쓴다."""
+class InputLostError(Exception):
+    """작업 풀에서 실행한 명령이 입력을 끝까지 읽지 못한 경우."""
+
+
+class _WorkerThread(threading.local):
+    """작업 풀이 자기 스레드에 넣어 두는 상태. 풀 밖에서 실행하면 중단 신호가 켜지지 않는 기본값을 쓴다."""
 
     stop = threading.Event()
+    in_pool = False
 
 
-_decode_thread = _DecodeThread()
+_worker_thread = _WorkerThread()
 
 
 @contextmanager
 def decode_executor(paths: Sequence[Path]) -> Iterator[Executor]:
-    """paths를 디코딩할 작업 풀을 연다. 작업은 제출한 순서대로 시작한다.
+    """paths를 디코딩할 작업 풀을 연다."""
+
+    with interruptible_executor(concurrent_workers(paths)) as executor:
+        yield executor
+
+
+@contextmanager
+def interruptible_executor(workers: int) -> Iterator[Executor]:
+    """제출한 순서대로 시작하는 작업 풀을 연다.
 
     오류나 Ctrl-C로 블록을 벗어나면 대기 중인 작업을 취소하고 실행 중인 FFmpeg를 끝낸 뒤 돌아온다.
     """
@@ -40,9 +58,10 @@ def decode_executor(paths: Sequence[Path]) -> Iterator[Executor]:
     stop = threading.Event()
 
     def share_stop() -> None:
-        _decode_thread.stop = stop
+        _worker_thread.stop = stop
+        _worker_thread.in_pool = True
 
-    with ThreadPoolExecutor(_decode_workers(paths), initializer=share_stop) as executor:
+    with ThreadPoolExecutor(workers, initializer=share_stop) as executor:
         try:
             yield executor
         except BaseException:
@@ -51,11 +70,11 @@ def decode_executor(paths: Sequence[Path]) -> Iterator[Executor]:
             raise
 
 
-def _decode_workers(paths: Sequence[Path]) -> int:
-    """동시에 디코딩할 파일 수. 코어의 절반까지만 써서 매칭과 다른 앱이 쓸 코어를 남긴다.
+def concurrent_workers(paths: Sequence[Path]) -> int:
+    """paths를 읽고 쓰는 작업을 동시에 실행할 수. 코어의 절반까지만 써서 매칭과 다른 앱이 쓸 코어를 남긴다.
 
     하드디스크는 여러 파일을 번갈아 읽으면 탐색이 늘어 하나씩 읽을 때보다 느려진다. 그래서 모든 파일이 SSD에
-    있다고 확인될 때만 동시에 읽는다.
+    있다고 확인될 때만 동시에 실행한다.
     """
 
     if len(paths) < 2:
@@ -65,10 +84,10 @@ def _decode_workers(paths: Sequence[Path]) -> int:
         try:
             devices.add(path.stat().st_dev)
         except OSError:
-            continue  # 읽을 수 없는 파일은 디코딩할 때 파일별 오류로 남는다.
+            continue  # 읽을 수 없는 파일은 처리할 때 파일별 오류로 남는다.
     if not devices or not all(_is_solid_state(device) for device in devices):
         return 1
-    return min(_MAX_DECODE_WORKERS, max(1, (os.cpu_count() or 1) // 2))
+    return min(_MAX_WORKERS, max(1, (os.cpu_count() or 1) // 2))
 
 
 def _is_solid_state(device: int) -> bool:
@@ -89,6 +108,36 @@ def _is_solid_state(device: int) -> bool:
         return False
 
 
+def require_complete_input(stderr: str) -> None:
+    """작업 풀에서 실행한 FFmpeg가 입력을 끝까지 읽지 못했으면 결과를 쓰지 않도록 `InputLostError`를 낸다."""
+
+    if _worker_thread.in_pool and DEMUX_ERROR in stderr:
+        raise InputLostError(stderr.strip())
+
+
+def run_command(command: list[str]) -> subprocess.CompletedProcess[str]:
+    """명령이 끝나기를 기다려 종료 코드와 출력을 반환한다.
+
+    작업 풀이 중단되면 명령을 끝내고 `CancelledError`를 낸다. 작업 풀에서는 입력이 끊긴 결과도 반환하지 않는다.
+    """
+
+    with subprocess.Popen(
+        command, stdin=_NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            while not _worker_thread.stop.is_set():
+                try:
+                    stdout, stderr = process.communicate(timeout=_STOP_CHECK_SECONDS)
+                except subprocess.TimeoutExpired:
+                    continue  # 읽은 출력은 process에 남아 있어 다시 기다려도 잃지 않는다.
+                require_complete_input(stderr)
+                return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+            raise CancelledError
+        except BaseException:
+            process.kill()
+            raise
+
+
 def run_streaming(
     command: list[str],
     on_output: Callable[[bytearray], None],
@@ -105,7 +154,7 @@ def run_streaming(
     deadline = time.monotonic() + timeout
     output, errors = bytearray(), bytearray()
     with (
-        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process,
+        subprocess.Popen(command, stdin=_NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process,
         selectors.DefaultSelector() as selector,
     ):
         try:
@@ -122,7 +171,7 @@ def run_streaming(
                 if len(output) >= block_bytes:
                     on_output(output[:block_bytes])
                     del output[:block_bytes]
-                if _decode_thread.stop.is_set():
+                if _worker_thread.stop.is_set():
                     raise CancelledError
                 if time.monotonic() > deadline:
                     raise subprocess.TimeoutExpired(command, timeout)

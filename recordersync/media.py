@@ -17,7 +17,7 @@ from typing import Any, BinaryIO
 
 import numpy as np
 
-from recordersync.decoding import run_streaming
+from recordersync.decoding import DEMUX_ERROR, run_streaming
 from recordersync.matching import FeatureTimeline, FloatArray, MultibandFeatureBuilder
 from recordersync.models import AudioChunk, RecordingSession
 from recordersync.sessions import natural_sort_key
@@ -37,8 +37,6 @@ FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
 FEATURE_HOP_SECONDS = 0.05
 _PCM_SAMPLE_BYTES = 4
-# FFmpeg가 입력을 끝까지 읽지 못했을 때 남기는 문구. 이때도 종료 코드는 0이다.
-_DEMUX_ERROR = "Error during demuxing"
 _SOURCE_CHECK_BYTES = 1_048_576
 
 
@@ -519,7 +517,7 @@ class FFmpegTools:
                 )
             except subprocess.TimeoutExpired as exc:
                 raise MediaError(f"Timed out extracting audio features: {path}") from exc
-            if returncode == 0 and _DEMUX_ERROR in stderr and not _reads_to_end(source):
+            if returncode == 0 and DEMUX_ERROR in stderr and not _reads_to_end(source):
                 raise MediaError(
                     f"Failed to decode audio from {path}: the file could not be read to the end: {stderr.strip()}"
                 )

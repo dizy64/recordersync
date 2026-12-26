@@ -340,6 +340,40 @@ def test_명령_실행은_출력을_정한_크기로_나눠_넘기고_오류_출
     assert errors == "e" * 300_000 + "end"
 
 
+@pytest.mark.parametrize(
+    "run",
+    [
+        "run_command(command).stdout",
+        "(output := bytearray(), run_streaming(command, output.extend, block_bytes=99, timeout=30))[0].decode()",
+    ],
+)
+def test_명령_실행은_FFmpeg가_터미널_입력을_읽거나_설정을_바꾸지_않게_한다(run: str) -> None:
+    script = (
+        "import sys; from recordersync.decoding import run_command, run_streaming; "
+        "command = [sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))']; "
+        f"print({run}, end='')"
+    )
+
+    result = subprocess.run([sys.executable, "-c", script], input="q", capture_output=True, text=True, check=True)
+
+    assert result.stdout == "''\n"
+
+
+def test_명령_실행은_중단을_확인하며_기다려도_출력을_잃지_않는다() -> None:
+    body = (
+        "import sys, time\n"
+        "for index in range(3):\n"
+        "    print('o' * 100_000, flush=True); print('e' * 100_000, file=sys.stderr, flush=True); time.sleep(0.15)\n"
+        "sys.exit(3)"
+    )
+
+    result = decoding.run_command([sys.executable, "-c", body])
+
+    assert result.returncode == 3
+    assert result.stdout == ("o" * 100_000 + "\n") * 3
+    assert result.stderr == ("e" * 100_000 + "\n") * 3
+
+
 def test_명령_실행은_제한_시간을_넘기면_명령을_끝낸다() -> None:
     started_at = time.monotonic()
 
@@ -382,7 +416,7 @@ def test_동시_디코딩은_모든_파일이_SSD에_있을_때만_코어의_절
     monkeypatch.setattr(decoding, "_is_solid_state", lambda device: device in {1, 2})
     monkeypatch.setattr(os, "cpu_count", lambda: cores)
 
-    assert decoding._decode_workers(_paths_on(devices)) == expected
+    assert decoding.concurrent_workers(_paths_on(devices)) == expected
 
 
 @pytest.mark.parametrize(

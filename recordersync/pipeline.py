@@ -6,6 +6,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from recordersync.audio_levels import AudioLevelPolicy, AudioLevelReport
@@ -37,9 +38,11 @@ from recordersync.render import (
     output_target_reason,
     resolve_output_path,
 )
+from recordersync.render_batch import RenderTask, run_render_tasks, stream_copy_bytes
 from recordersync.report import MatchReport
 from recordersync.sessions import group_recording_sessions
 from recordersync.video_processing import (
+    VideoMethod,
     VideoMode,
     VideoProcessingDecision,
     copy_unavailable_message,
@@ -301,7 +304,7 @@ def plan_video_processing(
 
 
 class RecorderSyncPipeline:
-    """I/O 어댑터를 주입할 수 있는 배치 처리 오케스트레이터."""
+    """I/O 어댑터를 주입할 수 있는 배치 처리 오케스트레이터. SSD에서는 어댑터를 여러 스레드에서 함께 부른다."""
 
     def __init__(
         self,
@@ -531,15 +534,12 @@ class RecorderSyncPipeline:
 
         sessions = {session.id: session for session in bundle.sessions}
         videos = {video.path: video for video in bundle.videos}
-        processed: list[AudioMatch] = []
-        audio_levels: list[AudioLevelReport | None] = []
-        mix_recommendations: list[MixRecommendation | None] = []
-        video_processing: list[VideoProcessingDecision | None] = []
-
-        render_total = sum(
-            is_renderable_match(match, mode, recommended_only=recommended_only) for match in bundle.matches
-        )
-        render_completed = 0
+        results = [_ProcessedMatch(match) for match in bundle.matches]
+        targets = [
+            index
+            for index, match in enumerate(bundle.matches)
+            if is_renderable_match(match, mode, recommended_only=recommended_only)
+        ]
         progress_stage = "mix" if recommend_mix_only else "render"
         sources = bundle.source_index()
         # 렌더를 시작하기 전에 배치 전체의 출력 겹침을 찾아, 먼저 렌더한 결과를 나중 영상이 덮어쓰지 않게 한다.
@@ -555,45 +555,43 @@ class RecorderSyncPipeline:
         )
         collisions = find_output_collisions(planned_matches)
         if progress_callback is not None:
-            progress_callback(progress_stage, 0, render_total, "")
+            progress_callback(progress_stage, 0, len(targets), "")
 
-        for index, match in enumerate(bundle.matches):
-            if not is_renderable_match(match, mode, recommended_only=recommended_only):
-                processed.append(match)
-                audio_levels.append(None)
-                mix_recommendations.append(None)
-                video_processing.append(None)
-                continue
+        def process_target(index: int) -> _ProcessedMatch:
+            match = bundle.matches[index]
             video = videos.get(match.video_path)
             if video is None:
-                processed.append(missing_render_metadata(match))
-                audio_levels.append(None)
-                mix_recommendations.append(None)
-                video_processing.append(None)
-            elif index in collisions:
-                processed.append(_failed_match(match, OUTPUT_COLLISION_REASON))
-                audio_levels.append(None)
-                mix_recommendations.append(None)
-                video_processing.append(planned_decisions[index])
-            else:
-                result = self._process_match(match, video, sessions, output_dir, sources, options)
-                processed.append(result.match)
-                audio_levels.append(result.audio_levels)
-                mix_recommendations.append(result.mix_recommendation)
-                video_processing.append(result.video_processing)
-            render_completed += 1
-            if progress_callback is not None:
-                progress_callback(
-                    progress_stage,
-                    render_completed,
-                    render_total,
-                    match.video_path.name,
+                return _ProcessedMatch(missing_render_metadata(match))
+            if index in collisions:
+                return _ProcessedMatch(
+                    _failed_match(match, OUTPUT_COLLISION_REASON), video_processing=planned_decisions[index]
                 )
+            return self._process_match(match, video, sessions, output_dir, sources, options)
 
+        def concurrent_bytes(index: int) -> int | None:
+            decision = planned_decisions[index]
+            if index in collisions or planned_matches[index].status is MatchStatus.ERROR:
+                return 0  # 렌더하지 않고 오류로 남길 영상이다.
+            if decision is None or decision.method is not VideoMethod.COPY:
+                return None
+            return stream_copy_bytes(videos[bundle.matches[index].video_path])
+
+        def finish(position: int, result: _ProcessedMatch) -> None:
+            index = targets[position]
+            results[index] = result
+            if progress_callback is not None:
+                progress_callback(progress_stage, position + 1, len(targets), bundle.matches[index].video_path.name)
+
+        run_render_tasks(
+            [RenderTask(partial(process_target, index), concurrent_bytes(index)) for index in targets],
+            source_paths=bundle.source_paths(),
+            output_dir=output_dir,
+            on_result=finish,
+        )
         return MatchReport(
             sessions=bundle.sessions,
-            matches=tuple(processed),
-            audio_levels=tuple(audio_levels),
-            mix_recommendations=tuple(mix_recommendations),
-            video_processing=tuple(video_processing),
+            matches=tuple(result.match for result in results),
+            audio_levels=tuple(result.audio_levels for result in results),
+            mix_recommendations=tuple(result.mix_recommendation for result in results),
+            video_processing=tuple(result.video_processing for result in results),
         )
