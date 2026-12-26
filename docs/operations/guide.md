@@ -362,6 +362,7 @@ esac
 | `No supported audio files` | 확장자와 선택된 오디오 디렉터리 바로 아래 파일인지 확인. `._`로 시작하는 AppleDouble 파일은 세지 않음. 생략 시 VIDEO_DIR 사용 |
 | `Camera audio is required` | 카메라 원본에 첫 오디오 스트림이 있는지 ffprobe 확인 |
 | 분석이 오래 걸림 | 녹음과 영상을 SSD에 두면 여러 파일을 동시에 읽어 빨라짐. `diskutil info /Volumes/이름`의 `Solid State`가 `Yes`가 아닌 외장 디스크와 네트워크 볼륨에서는 하나씩 읽음 |
+| `the file could not be read to the end` | 분석 도중 그 파일을 끝까지 읽지 못함. 볼륨 연결을 확인하고 다시 분석. 연결에 문제가 없으면 파일을 다른 디스크로 복사할 수 있는지 확인 |
 | 결과가 모두 ambiguous | 반복 음원, 너무 넓은 세션, peak margin 확인 |
 | auto mix가 error | `mix_recommendation.failures`에서 camera/external decode, EBU R128 또는 스펙트럼 분석 실패를 확인. 실패한 영상은 렌더하지 않음 |
 | 부분 구간이 검출되지 않음 | `--full-only` 사용 여부, 최소 부분 길이, 카메라음 확인 |

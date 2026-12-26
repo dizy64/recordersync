@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
 import stat
@@ -544,6 +546,37 @@ def test_특징_추출_실패는_원인을_구분한다(
 
     with pytest.raises(error, match=message):
         FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("clip.mov"))
+
+
+class _LostFile(io.RawIOBase):
+    """강제로 분리된 볼륨에서 열어 둔 파일. 볼륨을 다시 연결해도 읽을 수 없다."""
+
+    def read(self, size: int = -1) -> bytes:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+_DEMUX_ERROR = "[in#0/wav @ 0x1] Error during demuxing: Input/output error\n"
+
+
+def test_읽는_도중_입력을_잃으면_FFmpeg가_성공으로_끝나도_파일_오류로_남긴다(tmp_path: Path) -> None:
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=bytes(4 * 8_000), stderr=_DEMUX_ERROR)
+
+    with (
+        patch.object(Path, "open", return_value=_LostFile()),
+        pytest.raises(MediaError, match=r"Failed to decode audio from REC001\.WAV: .*could not be read to the end"),
+    ):
+        FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(Path("REC001.WAV"))
+
+
+def test_원래_손상된_파일은_읽기_오류가_남아도_읽은_만큼_특징을_추출한다(tmp_path: Path) -> None:
+    recording = tmp_path / "REC001.AAC"
+    recording.write_bytes(bytes(100))
+    samples = np.random.default_rng(47).normal(size=8_000).astype("<f4")
+    ffmpeg = _FakeFFmpeg(tmp_path, pcm=samples.tobytes(), stderr=_DEMUX_ERROR)
+
+    features = FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(recording)
+
+    assert features.tobytes() == build_multiband_features(samples).tobytes()
 
 
 def test_특징_추출은_제한_시간을_넘기면_미디어_오류를_발생시킨다(

@@ -9,10 +9,11 @@ import stat
 import subprocess
 from collections.abc import Iterable, Sequence
 from concurrent.futures import Executor, Future
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -36,6 +37,9 @@ FEATURE_EXTRACTION_TIMEOUT_SECONDS = 3_600.0
 FEATURE_SAMPLE_RATE = 8_000
 FEATURE_HOP_SECONDS = 0.05
 _PCM_SAMPLE_BYTES = 4
+# FFmpeg가 입력을 끝까지 읽지 못했을 때 남기는 문구. 이때도 종료 코드는 0이다.
+_DEMUX_ERROR = "Error during demuxing"
+_SOURCE_CHECK_BYTES = 1_048_576
 
 
 class MediaError(RuntimeError):
@@ -289,6 +293,23 @@ def _is_matroska(container_format: str | None) -> bool:
     return "matroska" in (container_format or "").split(",")
 
 
+def _reads_to_end(source: BinaryIO | None) -> bool:
+    """디코딩 전에 열어 둔 파일을 지금도 끝까지 읽을 수 있는지 확인한다.
+
+    FFmpeg는 녹음이 원래 손상됐을 때도, 읽는 도중 볼륨이 분리됐을 때도 같은 문구를 남긴다. 분리된 볼륨에서 열어 둔
+    파일은 볼륨을 다시 연결해도 읽을 수 없으므로, 새로 열지 않고 이 파일을 읽어야 둘을 구분할 수 있다.
+    """
+
+    if source is None:
+        return False
+    try:
+        while source.read(_SOURCE_CHECK_BYTES):
+            pass
+    except OSError:
+        return False
+    return True
+
+
 def extract_camera_features(tools: FFmpegTools, video: VideoInfo) -> FloatArray:
     # Matroska에서 FFmpeg가 다른 기본 트랙을 고르면 그 매칭에 첫 트랙의 시작 지연을 잘못 적용하게 된다.
     if _is_matroska(video.container_format):
@@ -485,14 +506,23 @@ class FFmpegTools:
         ]
         features = MultibandFeatureBuilder(sample_rate=FEATURE_SAMPLE_RATE)
         try:
-            returncode, stderr = run_streaming(
-                command,
-                lambda pcm: features.add(np.frombuffer(pcm, dtype="<f4")),
-                block_bytes=features.block_samples * _PCM_SAMPLE_BYTES,
-                timeout=FEATURE_EXTRACTION_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise MediaError(f"Timed out extracting audio features: {path}") from exc
+            source = path.open("rb")
+        except OSError:
+            source = None  # 열 수 없는 이유는 FFmpeg가 오류로 남긴다.
+        with source or nullcontext():
+            try:
+                returncode, stderr = run_streaming(
+                    command,
+                    lambda pcm: features.add(np.frombuffer(pcm, dtype="<f4")),
+                    block_bytes=features.block_samples * _PCM_SAMPLE_BYTES,
+                    timeout=FEATURE_EXTRACTION_TIMEOUT_SECONDS,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise MediaError(f"Timed out extracting audio features: {path}") from exc
+            if returncode == 0 and _DEMUX_ERROR in stderr and not _reads_to_end(source):
+                raise MediaError(
+                    f"Failed to decode audio from {path}: the file could not be read to the end: {stderr.strip()}"
+                )
         if returncode != 0:
             raise MediaError(f"Failed to decode audio from {path}: {stderr.strip()}")
         if features.sample_count == 0:

@@ -15,6 +15,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라, 세션 계산 재사용의 결과 동일성 |
 | `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
 | `test_decoding.py` | 저장 장치별 동시 디코딩 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 출력 나눠 읽기 |
+| `e2e/test_disconnected_volume.py` | 디코딩 도중 볼륨이 분리됐다 다시 연결될 때의 오류 처리. 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
 | `test_render.py` | 출력명·경로 안전, 다중 구간 폴백, 음량 분석/채널 정책, 최종 AAC 검증, 원자 출력 |
@@ -74,6 +75,7 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 매칭하는 동안 다음 영상을 디코딩하는가
 - 디코딩이 끝나는 순서가 달라져도 매칭 결과, 진행 표시, 보고하는 오류가 하나씩 읽을 때와 같은가
 - 오류나 Ctrl-C로 멈추면 실행 중인 FFmpeg를 끝내고 대기 중인 파일을 시작하지 않는가
+- 읽는 도중 볼륨이 분리됐다 다시 연결돼도 잘린 녹음과 영상으로 매칭하지 않고 어느 파일인지 알리는가. 원래 손상된 파일은 읽은 만큼 쓰는가
 
 ### 렌더와 데이터 안전
 
