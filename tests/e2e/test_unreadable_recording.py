@@ -8,7 +8,9 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +29,7 @@ from recordersync.render import (
     RenderPlan,
     RenderSegment,
 )
+from recordersync.render_batch import RenderTask, run_render_tasks
 from recordersync.video_processing import VideoMode, decide_video_processing
 from tests.e2e.conftest import FFMPEG_TIMEOUT_SECONDS, run_command
 
@@ -117,10 +120,11 @@ def _reattach_after_first_command(monkeypatch: pytest.MonkeyPatch, chunk: Path) 
     run = FFmpegRenderer._run
 
     def run_then_reattach(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
-        result = run(command, timeout)
-        if detached.exists():
-            detached.rename(chunk)
-        return result
+        try:
+            return run(command, timeout)
+        finally:
+            with suppress(FileNotFoundError):
+                detached.rename(chunk)
 
     monkeypatch.setattr(FFmpegRenderer, "_run", staticmethod(run_then_reattach))
 
@@ -246,6 +250,57 @@ def test_fallback에서_다른_녹음의_구간_뒤_오류가_있어도_다시_�
 
     with pytest.raises(RenderError, match=_UNREADABLE):
         FFmpegRenderer().render(replace(plan, mode=RenderMode.FALLBACK, segments=segments))
+
+
+def _render_together(monkeypatch: pytest.MonkeyPatch, plans: list[RenderPlan]) -> dict[Path, str | None]:
+    """plans를 동시에 렌더하고 출력 경로별 오류를 반환한다. 성공이면 None이다."""
+
+    monkeypatch.setattr("recordersync.render_batch.concurrent_workers", lambda paths: len(plans))
+    errors: dict[Path, str | None] = {}
+
+    def render(plan: RenderPlan) -> str | None:
+        try:
+            FFmpegRenderer().render(plan)
+        except RenderError as exc:
+            return str(exc)
+        return None
+
+    run_render_tasks(
+        [RenderTask(partial(render, plan), concurrent_bytes=0) for plan in plans],
+        source_paths=[],
+        output_dir=plans[0].output_path.parent,
+        on_result=lambda index, error: errors.update({plans[index].output_path: error}),
+    )
+    return errors
+
+
+@pytest.mark.parametrize("reattached", [False, True])
+def test_동시에_렌더하다_녹음이_사라지면_소리가_빠진_영상만_오류로_남긴다(
+    clip: Path,
+    wav_recording: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reattached: bool,
+) -> None:
+    project = _project(clip, wav_recording, tmp_path)
+    _record(project.chunks[0], _ENCODINGS["wav"][1], seed=1, duration=8.0)
+    # 첫 영상은 첫 조각 끝 0.1초 전에 끝나고, 나머지는 사라지는 둘째 조각까지 쓴다.
+    starts = (8.0 - _CLIP_SECONDS - 0.1, 8.0 - 2.0, 8.0 - 1.0)
+    plans = [_plan(project, tmp_path / "out" / f"{index}.mp4", start) for index, start in enumerate(starts)]
+    if reattached:
+        _reattach_after_first_command(monkeypatch, project.chunks[1])
+    else:
+        project.chunks[1].unlink()
+
+    errors = _render_together(monkeypatch, plans)
+
+    assert errors[plans[0].output_path] is None
+    for plan in plans[1:]:
+        error = errors[plan.output_path]
+        assert error is None if reattached else error is not None and _UNREADABLE in error
+    rendered = sorted((tmp_path / "out").iterdir())
+    assert rendered == [plan.output_path for plan in plans if errors[plan.output_path] is None]
+    assert [_heard_seconds(path) for path in rendered] == pytest.approx([_CLIP_SECONDS] * len(rendered), abs=0.1)
 
 
 def test_영상이_끝난_뒤의_녹음을_읽지_못해도_성공한다(

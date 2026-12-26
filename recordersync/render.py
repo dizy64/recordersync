@@ -24,6 +24,7 @@ from recordersync.audio_levels import (
     parse_ebur128_summary,
     validate_output_metrics,
 )
+from recordersync.decoding import run_command
 from recordersync.media import SUPPORTED_VIDEO_EXTENSIONS, VideoInfo, file_identity
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.video_processing import (
@@ -1008,7 +1009,7 @@ class FFmpegAudioAnalyzer:
 
     @staticmethod
     def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(command, capture_output=True, text=True, check=False)
+        return run_command(command)
 
     @staticmethod
     def _decoder_error(result: subprocess.CompletedProcess[str]) -> str | None:
@@ -1178,7 +1179,7 @@ class FFmpegRenderer:
 
     @staticmethod
     def _run(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(command, capture_output=True, text=True, check=False, timeout=timeout)
+        return run_command(command, timeout=timeout)
 
     def render(self, plan: RenderPlan) -> Path:
         return self.render_with_report(plan).output_path

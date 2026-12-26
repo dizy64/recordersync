@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -14,6 +15,7 @@ from numpy.typing import NDArray
 from scipy.signal import welch
 
 from recordersync.audio_levels import AudioLevelMetrics, parse_ebur128_summary
+from recordersync.decoding import require_complete_input, run_streaming
 from recordersync.render import (
     DEFAULT_MIX_AUDIO_LEVEL_POLICY,
     MixPolicy,
@@ -26,6 +28,9 @@ from recordersync.render import (
 
 _ANALYSIS_SAMPLE_RATE = 8_000
 _MINIMUM_SPECTRAL_SAMPLES = 256
+_PCM_BLOCK_BYTES = 1 << 20
+# 스펙트럼 계산은 120초마다 약 90MB를 잠깐 쓴다. 여러 영상을 함께 분석해도 그만큼씩 늘지 않도록 하나씩 계산한다.
+_spectral_lock = threading.Lock()
 _LOW_FREQUENCY_MAX_HZ = 160.0
 _TARGET_EXTERNAL_BELOW_CAMERA_DB = 12.0
 _TARGET_EXTERNAL_PEAK_BELOW_CAMERA_DB = 3.0
@@ -376,19 +381,17 @@ class FFmpegMixAnalyzer:
         source: MixSource,
     ) -> MixSourceMetrics:
         command = self.build_command(plan, manifest_path, source)
+        pcm = bytearray()
         try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                check=False,
-                timeout=self.timeout_seconds,
+            returncode, stderr = run_streaming(
+                command, pcm.extend, block_bytes=_PCM_BLOCK_BYTES, timeout=self.timeout_seconds
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"{source.value} analysis timed out") from exc
-        stderr = result.stderr.decode("utf-8", errors="replace")
-        if result.returncode != 0:
+        require_complete_input(stderr)
+        if returncode != 0:
             lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-            diagnostic = " | ".join(lines[-3:]) if lines else f"FFmpeg exited with code {result.returncode}"
+            diagnostic = " | ".join(lines[-3:]) if lines else f"FFmpeg exited with code {returncode}"
             raise RuntimeError(diagnostic)
         try:
             measured = parse_ebur128_summary(stderr)
@@ -398,12 +401,13 @@ class FFmpegMixAnalyzer:
         channels = plan.video.audio_channels if source is MixSource.CAMERA else plan.session.chunks[0].channels
         if channels not in {1, 2}:
             raise ValueError("automatic mix analysis supports mono or stereo")
-        samples = np.frombuffer(result.stdout, dtype="<f4")
-        spectral = analyze_spectral_metrics(
-            samples,
-            channels=channels,
-            sample_rate=_ANALYSIS_SAMPLE_RATE,
-        )
+        samples = np.frombuffer(pcm, dtype="<f4")
+        with _spectral_lock:
+            spectral = analyze_spectral_metrics(
+                samples,
+                channels=channels,
+                sample_rate=_ANALYSIS_SAMPLE_RATE,
+            )
         levels = AudioLevelMetrics(
             channels=channels,
             sample_rate=48_000,
