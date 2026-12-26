@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import cache
 from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
@@ -614,11 +615,46 @@ def _video_filter(video: VideoInfo) -> list[str]:
     return ["[0:v:0]format=p010le[vout]"]
 
 
+# 한 입력의 영상을 복사하면서 소리를 필터에 넣으면 렌더가 멈출 수 있는 버전. 7.1.3, 8.0.4, 8.1에서 고쳐졌다.
+_STALLING_FFMPEG_VERSION = re.compile(r"ffmpeg version n?(?:7\.1\.[12]|8\.0(?:\.[0-3])?)(?![.\d])")
+_FFMPEG_VERSION_TIMEOUT_SECONDS = 10.0
+
+
+@cache
+def _ffmpeg_version(ffmpeg_path: str) -> str:
+    """`ffmpeg -version`의 출력. 실행하지 못하면 비어 있고, 그 이유는 이어지는 렌더가 알린다."""
+
+    try:
+        return subprocess.run(
+            [ffmpeg_path, "-version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_FFMPEG_VERSION_TIMEOUT_SECONDS,
+        ).stdout
+    except OSError, subprocess.TimeoutExpired:
+        return ""
+
+
 class FFmpegCommandBuilder:
     """쉘을 사용하지 않는 FFmpeg 인자 목록 생성기."""
 
     def __init__(self, ffmpeg_path: str = "ffmpeg") -> None:
         self.ffmpeg_path = ffmpeg_path
+
+    def camera_audio_input(self, plan: RenderPlan) -> int:
+        """렌더 명령에서 카메라 소리를 읽는 입력의 번호. 영상은 항상 0번 입력에서 읽는다.
+
+        일부 FFmpeg는 소리가 영상보다 앞서면 필터를 세워 두는데, 그동안 입력도 필터에 소리를 넣으려고 기다려 필터가
+        기다리는 영상을 읽지 못한다. 그런 버전으로 복사할 때만 같은 파일을 녹음 뒤에 한 번 더 열어 소리를 따로 읽는다.
+        큰 파일은 두 곳을 오가며 읽느라 느려지므로 다른 버전에서는 한 번만 연다.
+        """
+
+        shares_input = plan.mode is not RenderMode.REPLACE and plan.video_processing.method is VideoMethod.COPY
+        if shares_input and _STALLING_FFMPEG_VERSION.match(_ffmpeg_version(self.ffmpeg_path)):
+            return len(plan.external_placements) + 1
+        return 0
 
     @staticmethod
     def expected_output_channels(plan: RenderPlan) -> int:
@@ -713,8 +749,9 @@ class FFmpegCommandBuilder:
             raise ValueError("video stream copy has no software fallback")
         filters = [] if copy_video else _video_filter(plan.video)
         placements = plan.external_placements
+        camera_audio_input = self.camera_audio_input(plan)
         if plan.mode is RenderMode.FALLBACK:
-            fallback_filters, audio_label = self._fallback_audio_filters(plan, placements)
+            fallback_filters, audio_label = self._fallback_audio_filters(plan, placements, camera_audio_input)
             filters.extend(fallback_filters)
         else:
             external_chain = self._external_audio_chain(
@@ -727,7 +764,7 @@ class FFmpegCommandBuilder:
             if plan.mode is RenderMode.MIX:
                 filters.extend(
                     [
-                        f"[0:a:0]{self._camera_audio_chain(plan)}[camera]",
+                        f"[{camera_audio_input}:a:0]{self._camera_audio_chain(plan)}[camera]",
                         _MIX_AUDIO_FILTER,
                     ]
                 )
@@ -750,6 +787,8 @@ class FFmpegCommandBuilder:
         input_placements = placements if plan.mode is RenderMode.FALLBACK else placements[:1]
         for placement in input_placements:
             command.extend(placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)))
+        if camera_audio_input > 0:
+            command.extend(self._video_input_arguments(plan))
         command.extend(
             [
                 "-filter_complex",
@@ -944,6 +983,7 @@ class FFmpegCommandBuilder:
     def _fallback_audio_filters(
         plan: RenderPlan,
         placements: tuple[_ExternalPlacement, ...],
+        camera_audio_input: int,
     ) -> tuple[list[str], str]:
         if not placements:
             raise ValueError("fallback mode requires at least one render segment")
@@ -965,7 +1005,7 @@ class FFmpegCommandBuilder:
                 return
             label = f"part{part_index}"
             filters.append(
-                f"[0:a:0]{camera_prefix}atrim=start={format_ffmpeg_number(start)}:end={format_ffmpeg_number(end)},"
+                f"[{camera_audio_input}:a:0]{camera_prefix}atrim=start={format_ffmpeg_number(start)}:end={format_ffmpeg_number(end)},"
                 "asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                 f"volume={format_ffmpeg_number(plan.camera_audio_volume)}[{label}]"
             )
@@ -1168,12 +1208,12 @@ def _publish_new_output(temp_output: Path, output_path: Path) -> None:
         raise
 
 
-# 렌더의 0번 입력은 카메라이고 나머지 입력만 concat demuxer로 읽으므로, 이 문맥의 오류는 모두 녹음 읽기 오류다. 오류
-# 문구는 원인과 FFmpeg 버전마다 달라 보지 않는다. 그룹은 녹음 입력의 번호이며, FFmpeg 8이 번호 없이 남기는 조각 열기
-# 실패에서는 비어 있다.
+# 렌더에서 카메라가 아닌 입력만 concat demuxer로 읽으므로, 카메라 소리 입력을 뺀 이 문맥의 오류는 모두 녹음 읽기
+# 오류다. 오류 문구는 원인과 FFmpeg 버전마다 달라 보지 않는다. 그룹은 입력의 번호이며, FFmpeg 8이 번호 없이 남기는 조각
+# 열기 실패에서는 비어 있다.
 _RECORDING_ERROR_LINE = re.compile(r"^\[(?:in#([1-9]\d*)|in#0/concat|concat)[/ ]", re.MULTILINE)
 # 카메라 입력을 끝까지 읽지 못한 FFmpeg는 이 문맥의 오류를 남긴다. 원래 손상된 영상도 같은 오류를 남긴다.
-_VIDEO_ERROR_LINE = re.compile(r"^\[in#0[/ ]", re.MULTILINE)
+_INPUT_ERROR_LINE = re.compile(r"^\[in#(\d+)[/ ]", re.MULTILINE)
 # FFmpeg는 패킷을 미리 읽어 영상이 끝난 뒤의 녹음 오류도 만난다. 다시 읽을 때 이만큼 더 읽어 그런 오류인지 구분한다.
 _RECORDING_CHECK_LOOKAHEAD_SECONDS = 10.0
 # 녹음 시작 위치와 resampling의 반올림 오차. 어떤 형식의 한 프레임보다도 짧다.
@@ -1196,6 +1236,10 @@ def _is_readable(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def _has_video_error(stderr: str, *camera_inputs: int) -> bool:
+    return any(int(number) in camera_inputs for number in _INPUT_ERROR_LINE.findall(stderr))
 
 
 def _progress_seconds(progress: str) -> float:
@@ -1236,7 +1280,7 @@ class FFmpegRenderer:
         """
 
         stderr = result.stderr.strip()
-        if _VIDEO_ERROR_LINE.search(stderr):
+        if _has_video_error(stderr, 0, self.command_builder.camera_audio_input(plan)):
             # 볼륨이 분리되지 않은 채 잠깐 난 오류는 source로 알 수 없지만 다시 읽을 때는 나지 않는다.
             unread = not reads_to_end(source) or not self._video_error_repeats(plan)
         else:
@@ -1248,7 +1292,7 @@ class FFmpegRenderer:
     def _video_error_repeats(self, plan: RenderPlan) -> bool:
         # 렌더가 읽은 만큼 다시 읽으므로 큰 영상이 새로 실패하지 않도록 렌더처럼 시간을 제한하지 않는다.
         check = self._run(self.command_builder.build_video_check(plan))
-        return check.returncode != 0 or _VIDEO_ERROR_LINE.search(check.stderr) is not None
+        return check.returncode != 0 or _has_video_error(check.stderr, 0)
 
     def _raise_for_unread_recording(
         self,
@@ -1263,7 +1307,8 @@ class FFmpegRenderer:
         """
 
         stderr = result.stderr.strip()
-        failed_inputs = set(_RECORDING_ERROR_LINE.findall(stderr))
+        camera_audio_input = str(self.command_builder.camera_audio_input(plan))
+        failed_inputs = set(_RECORDING_ERROR_LINE.findall(stderr)) - {camera_audio_input}
         if failed_inputs:
             unread = self._recording_audio_is_missing(plan, manifest_paths, failed_inputs)
         else:
