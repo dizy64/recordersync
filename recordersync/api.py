@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from recordersync.matching import MatchOptions, match_video_features
+from recordersync.matching import MatchOptions, SessionMatcher
 from recordersync.media import FFmpegTools, MediaError, discover_audio_files, extract_camera_features
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.render import (
@@ -58,7 +58,7 @@ def match_videos(
     """렌더 부작용 없이 여러 영상을 외부 녹음 세션에 독립 매칭한다."""
 
     resolved_tools = tools or FFmpegTools()
-    timelines = [resolved_tools.build_session_timeline(session) for session in sessions]
+    matcher = SessionMatcher([resolved_tools.build_session_timeline(session) for session in sessions], options)
     matches: list[AudioMatch] = []
     for path in video_paths:
         duration_seconds = 0.0
@@ -75,15 +75,7 @@ def match_videos(
                     )
                 )
                 continue
-            matches.append(
-                match_video_features(
-                    path,
-                    duration_seconds,
-                    extract_camera_features(resolved_tools, video),
-                    timelines,
-                    options,
-                )
-            )
+            matches.append(matcher.match(path, duration_seconds, extract_camera_features(resolved_tools, video)))
         except (MediaError, OSError, ValueError) as exc:
             matches.append(
                 AudioMatch(
