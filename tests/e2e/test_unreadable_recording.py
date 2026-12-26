@@ -264,6 +264,26 @@ def test_영상이_끝난_뒤의_녹음을_읽지_못해도_성공한다(
     assert _heard_seconds(rendered) == pytest.approx(_CLIP_SECONDS, abs=0.1)
 
 
+def test_필요한_구간의_앞과_뒤_조각을_읽지_못해도_성공한다(clip: Path, tmp_path: Path) -> None:
+    chunks = [
+        _record(tmp_path / f"REC_{part}.wav", _ENCODINGS["wav"][1], seed=part, duration=duration)
+        for part, duration in enumerate((6.0, 6.0, 12.0, 6.0), start=1)
+    ]
+    tools = FFmpegTools()
+    video = tools.probe_video(clip)
+    session = RecordingSession("session-001", tuple(tools.probe_audio(chunk) for chunk in chunks))
+    # 셋째 조각 끝 약 0.1초 전에 끝난다. FFmpeg 9.0 이하는 샘플과 맞지 않는 소수 위치로 탐색하지 못하고 처음부터 읽는다.
+    external_start = 24.0 - _CLIP_SECONDS - 0.087655
+    plan = RenderPlan(video, session, tmp_path / "out" / "clip.mp4", external_start, 1.0)
+    plan = replace(plan, video_processing=decide_video_processing(video, VideoMode.AUTO))
+    chunks[1].unlink()
+    chunks[3].unlink()
+
+    rendered = FFmpegRenderer().render(plan)
+
+    assert _heard_seconds(rendered) == pytest.approx(_CLIP_SECONDS, abs=0.1)
+
+
 @pytest.mark.parametrize("damage", ["unfinished-wav", "cut-wav", "partial-adts-header", "broken-camera", "quiet"])
 def test_정상으로_읽은_녹음은_손상과_무음이_있어도_성공한다(clip: Path, tmp_path: Path, damage: str) -> None:
     suffix = "aac" if damage == "partial-adts-header" else "wav"

@@ -1966,8 +1966,28 @@ def test_렌더러는_필요한_구간_뒤의_녹음_오류는_성공으로_처�
     assert _render_with(reads, RenderPlan(_video(), _session(), output, 5, 1)) == output
 
     [command] = reads.reread_commands
-    assert command[command.index("-ss") + 1] == "5"
     assert float(command[command.index("-t") + 1]) > 30
+
+
+def _recording_inputs(command: list[str]) -> list[list[str]]:
+    """녹음을 여는 입력마다, 탐색 위치부터 목록 파일까지의 인자."""
+
+    starts = [index - 1 for index, argument in enumerate(command) if argument == "concat"]
+    return [
+        command[start - 2 if command[start - 2] == "-ss" else start : command.index("-i", start) + 2]
+        for start in starts
+    ]
+
+
+@pytest.mark.parametrize("external_start", [0, 2.5, 7.35])
+def test_렌더러는_렌더와_같은_위치부터_녹음을_다시_읽는다(tmp_path: Path, external_start: float) -> None:
+    # 다른 위치에서 읽으면 렌더가 지나지 않은 녹음의 손상이나 탐색 거부 때문에 판정이 달라진다.
+    reads = _RecordingReads((30.0, _REREAD_ERROR))
+
+    _render_with(reads, RenderPlan(_video(), _session(), tmp_path / "clip.mp4", external_start, 1))
+
+    [render], [reread] = reads.renders, reads.reread_commands
+    assert _recording_inputs(reread) == _recording_inputs(render)
 
 
 def test_렌더러는_속도_보정과_앞_무음을_반영한_길이만큼_녹음을_읽었는지_확인한다(tmp_path: Path) -> None:
@@ -2004,7 +2024,8 @@ def test_fallback은_오류가_난_구간의_녹음만_다시_읽어_확인한�
         with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
             _render_with(reads, plan)
 
-    assert [command[command.index("-ss") + 1] for command in reads.reread_commands] == ["40"]
+    _, second_input = _recording_inputs(reads.renders[0])
+    assert [_recording_inputs(command) for command in reads.reread_commands] == [[second_input]]
 
 
 @pytest.mark.parametrize("rereads", [((20.0, ""), (10.0, _REREAD_ERROR)), ((10.0, _REREAD_ERROR), (20.0, ""))])
@@ -2042,7 +2063,8 @@ def test_fallback은_어느_구간의_오류인지_모르면_모든_구간을_�
         with pytest.raises(RenderError, match="Recorder audio could not be read to the end"):
             _render_with(reads, plan)
 
-    assert [command[command.index("-ss") + 1] for command in reads.reread_commands] == ["10", "40"]
+    first_input, second_input = _recording_inputs(reads.renders[0])
+    assert [_recording_inputs(command) for command in reads.reread_commands] == [[first_input], [second_input]]
 
 
 def test_렌더러는_녹음을_읽지_못한_하드웨어_렌더를_libx265로_다시_시도하지_않는다(tmp_path: Path) -> None:

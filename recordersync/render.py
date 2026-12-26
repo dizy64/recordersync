@@ -875,8 +875,12 @@ class FFmpegCommandBuilder:
         read_seconds: float,
         manifest_paths: Path | Mapping[str, Path],
     ) -> list[str]:
-        """렌더가 읽은 녹음 구간을 다시 디코딩하고 실제로 읽은 길이를 `-progress`로 출력한다."""
+        """렌더가 읽은 녹음 구간을 다시 디코딩하고 실제로 읽은 길이를 `-progress`로 출력한다.
 
+        렌더와 같은 위치부터 읽는다. 탐색 위치가 다르면 렌더가 지나지 않은 조각의 손상까지 만날 수 있다.
+        """
+
+        preroll_filter = placement.preroll_filter.removesuffix(",")
         return [
             self.ffmpeg_path,
             "-hide_banner",
@@ -885,16 +889,10 @@ class FFmpegCommandBuilder:
             "-nostats",
             "-progress",
             "pipe:1",
-            "-ss",
-            format_ffmpeg_number(placement.seek_seconds),
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(self._manifest_path(manifest_paths, placement.segment.session.id)),
+            *placement.input_arguments(self._manifest_path(manifest_paths, placement.segment.session.id)),
             "-map",
             "0:a:0",
+            *(["-af", preroll_filter] if preroll_filter else []),
             "-t",
             format_ffmpeg_number(read_seconds + _RECORDING_CHECK_LOOKAHEAD_SECONDS),
             "-f",
