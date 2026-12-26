@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from recordersync.audio_levels import AudioLevelPolicy, AudioLevelReport
-from recordersync.matching import MatchOptions, match_video_features
+from recordersync.matching import MatchOptions, SessionMatcher
 from recordersync.media import (
     FFmpegTools,
     MediaError,
@@ -345,6 +345,7 @@ class RecorderSyncPipeline:
             if progress_callback is not None:
                 progress_callback("audio", index, len(sessions), session.id)
 
+        matcher = SessionMatcher(timelines, match_options)
         videos: list[VideoInfo] = []
         matches: list[AudioMatch] = []
         if progress_callback is not None:
@@ -364,15 +365,7 @@ class RecorderSyncPipeline:
                     )
                 else:
                     features = extract_camera_features(self.tools, video)
-                    matches.append(
-                        match_video_features(
-                            video.path,
-                            video.duration_seconds,
-                            features,
-                            timelines,
-                            match_options,
-                        )
-                    )
+                    matches.append(matcher.match(video.path, video.duration_seconds, features))
             except (MediaError, ValueError) as exc:
                 matches.append(
                     AudioMatch(

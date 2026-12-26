@@ -9,7 +9,7 @@
 - Python: 3.14+
 - 플랫폼: macOS
 - 자동 검증: `bash scripts/check.sh`, `bash scripts/test-e2e.sh` (합성 FFmpeg E2E), GitHub Actions
-- 성능 기준: 12시간·영상 200개, 일반 31.683초/실제 부분 160.178초, p95 0.159초/0.806초, p99 0.162초/0.809초, peak RSS 287.5MB/288.5MB (2026-07-17 Apple Silicon)
+- 성능 기준: 12시간·영상 200개, 일반 4.899초/실제 부분 24.465초, p95 0.025초/0.125초, p99 0.026초/0.129초, peak RSS 376.5MB/473.7MB (2026-12-26 Apple M2 Max)
 
 현재 구현은 분할 녹음 세션 구성, 영상별 FFT NCC 전체/부분/다중 구간 매칭, 반복 후보 거부, 구간별 clock drift, replace/mix/fallback과 두 오디오 볼륨, 보수적인 기본 mix HP80·합산 음량 검증, 원본 측정 기반 auto mix 추천·적용, opt-in replace static gain 음량/true-peak 안전 검증, VFR 타임스탬프 보존, 호환 원본 영상 스트림 복사와 `--video-mode` 선택, VideoToolbox/libx265 렌더, 선택 파일/진행률, 기본 부분 분석, 사람용 분석 목록과 보수적인 처리 모드·배치 명령 추천, dry-run/process 공통 렌더 정책, 입력 지문을 검증하는 분석 리포트 재사용, Draft 2020-12 스키마가 있는 opt-in JSON v4 리포트, 영상별 오류를 격리하는 공개 Python API, 수동 실행하는 GitHub Actions의 릴리스 준비와 게시 자동화를 포함한다. TubeArchive 저장소는 아직 이 패키지를 호출하지 않는다.
 

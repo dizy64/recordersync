@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
+import recordersync.matching as matching_module
 from recordersync import api as public_api
 from recordersync.api import build_render_plan, discover_sessions, match_videos
 from recordersync.matching import FeatureTimeline, MatchOptions
@@ -69,6 +70,38 @@ def test_영상_매칭은_렌더링하지_않고_결과를_반환한다() -> Non
     )
 
     assert matches[0].status is MatchStatus.MATCHED
+
+
+def _session_passes(video_count: int) -> int:
+    """영상 여러 개를 매칭하는 동안 세션 전체 길이의 신호를 FFT하거나 누적한 횟수."""
+    rng = np.random.default_rng(83)
+    session_features = rng.normal(size=(6, 2_000)).astype(np.float32)
+    session = RecordingSession(
+        "session-001",
+        (AudioChunk(Path("REC.wav"), 100, 48_000, 2, "pcm_f32le", None),),
+    )
+    tools = MagicMock(spec=FFmpegTools)
+    tools.build_session_timeline.return_value = FeatureTimeline(session.id, session_features, 0.05)
+    tools.probe_video.return_value = VideoInfo(Path("clip.mov"), 5, 3840, 2160, True)
+    tools.extract_features.side_effect = [
+        session_features[:, start : start + 100] for start in range(200, 200 + 300 * video_count, 300)
+    ]
+
+    with (
+        patch.object(matching_module, "correlate", wraps=matching_module.correlate) as correlate,
+        patch.object(np, "cumsum", wraps=np.cumsum) as cumsum,
+    ):
+        matches = match_videos([Path(f"clip-{index}.mov") for index in range(video_count)], [session], tools=tools)
+
+    assert [match.status for match in matches] == [MatchStatus.MATCHED] * video_count
+    return sum(call.args[0].shape[-1] == 2_000 for call in (*correlate.call_args_list, *cumsum.call_args_list))
+
+
+def test_여러_영상을_매칭해도_세션_전체_계산은_한_번만_한다() -> None:
+    single = _session_passes(video_count=1)
+
+    assert single > 0
+    assert _session_passes(video_count=4) == single
 
 
 def test_영상_매칭은_probe_실패를_격리하고_다음_영상을_계속한다() -> None:
