@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
@@ -11,15 +13,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from recordersync import render
 from recordersync.audio_levels import (
     AudioLevelMetrics,
     AudioLevelPolicy,
     OutputChannelLayout,
 )
+from recordersync.decoding import STALLED_REASON, CommandStalledError
 from recordersync.media import VideoInfo
 from recordersync.mix_analysis import FFmpegMixAnalyzer, MixSource
 from recordersync.models import AudioChunk, AudioMatch, AudioMatchSegment, MatchStatus, RecordingSession
 from recordersync.render import (
+    ENCODE_VIDEO_PROCESSING,
     AudioLevelRenderError,
     FFmpegAudioAnalyzer,
     FFmpegCommandBuilder,
@@ -29,6 +34,8 @@ from recordersync.render import (
     RenderMode,
     RenderPlan,
     RenderSegment,
+    RenderStalledError,
+    _ffmpeg_version,
     build_concat_manifest,
     build_render_plan,
     resolve_output_path,
@@ -1861,6 +1868,80 @@ def test_복사_명령은_mix에서도_카메라_오디오를_합산하고_영�
     assert "-c:v copy" in joined
 
 
+def _inputs(command: list[str]) -> list[str]:
+    return [command[index + 1] for index, argument in enumerate(command) if argument == "-i"]
+
+
+@pytest.fixture
+def stalling_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(render, "_ffmpeg_version", lambda ffmpeg_path: "ffmpeg version 8.0.1-3ubuntu2 Copyright")
+
+
+@pytest.mark.usefixtures("stalling_ffmpeg")
+def test_복사_명령은_멈출_수_있는_FFmpeg에서_카메라_소리를_영상과_다른_입력에서_읽는다() -> None:
+    # 녹음 입력의 번호가 바뀌지 않도록 마지막에 둔다.
+    segments = (RenderSegment(_session(), 0, 10, 10, 1), RenderSegment(_session(), 15, 40, 10, 1))
+    mix = replace(_copy_plan(mode=RenderMode.MIX), output_audio_gain_db=0.0)
+    fallback = replace(_copy_plan(mode=RenderMode.FALLBACK), segments=segments)
+
+    for plan, recordings in ((mix, 1), (fallback, 2)):
+        command = FFmpegCommandBuilder().build(plan, Path("concat.txt"))
+        filters = command[command.index("-filter_complex") + 1]
+
+        assert _inputs(command) == ["clip.mov", *["concat.txt"] * recordings, "clip.mov"]
+        assert command.count("+genpts") == 2, "두 입력의 시각 계산이 같아야 한다"
+        assert f"[{recordings + 1}:a:0]" in filters
+        assert "[0:" not in filters
+
+
+@pytest.mark.parametrize(
+    ("version", "stalls"),
+    [
+        ("7.1", False),
+        ("7.1.1", True),
+        ("n7.1.2-21-gabcdef", True),
+        ("7.1.3", False),
+        ("8.0", True),
+        ("8.0-full_build-www.example.com", True),
+        ("8.0.1-3ubuntu2", True),
+        ("8.0.3", True),
+        ("8.0.4", False),
+        ("8.0.10", False),
+        ("8.1", False),
+        ("9.1", False),
+        ("N-121000-gabcdef", False),
+    ],
+)
+def test_카메라_입력은_멈추는_결함이_있는_FFmpeg에서만_한_번_더_연다(
+    monkeypatch: pytest.MonkeyPatch, version: str, stalls: bool
+) -> None:
+    monkeypatch.setattr(render, "_ffmpeg_version", lambda ffmpeg_path: f"ffmpeg version {version} Copyright (c)")
+    plan = replace(_copy_plan(mode=RenderMode.MIX), output_audio_gain_db=0.0)
+
+    inputs = _inputs(FFmpegCommandBuilder().build(plan, Path("concat.txt")))
+
+    assert inputs == ["clip.mov", "concat.txt", *(["clip.mov"] if stalls else [])]
+
+
+def test_FFmpeg_버전은_실행_파일에_묻고_실행하지_못하면_비워_둔다(tmp_path: Path) -> None:
+    ffmpeg = tmp_path / "ffmpeg"
+    ffmpeg.write_text('#!/bin/sh\necho "ffmpeg version 8.0.1 $*"\n')
+    ffmpeg.chmod(0o755)
+
+    assert _ffmpeg_version(str(ffmpeg)) == "ffmpeg version 8.0.1 -version\n"
+    assert _ffmpeg_version(str(tmp_path / "missing")) == ""
+
+
+@pytest.mark.usefixtures("stalling_ffmpeg")
+def test_카메라_소리를_쓰지_않거나_재인코딩하는_명령은_카메라_입력을_하나만_연다() -> None:
+    encode = replace(_copy_plan(mode=RenderMode.FALLBACK), video_processing=ENCODE_VIDEO_PROCESSING)
+
+    for plan in (_copy_plan(), encode):
+        command = FFmpegCommandBuilder().build(plan, Path("concat.txt"))
+
+        assert _inputs(command) == ["clip.mov", "concat.txt"]
+
+
 def test_복사_명령은_소프트웨어_인코더_대체를_만들지_않는다() -> None:
     with pytest.raises(ValueError, match="software fallback"):
         FFmpegCommandBuilder().build(_copy_plan(), Path("concat.txt"), software_fallback=True)
@@ -2267,6 +2348,25 @@ def test_렌더러는_다시_읽을_때_나지_않는_카메라_오류를_읽기
     assert list(plan.output_path.parent.iterdir()) == []
 
 
+@pytest.mark.usefixtures("stalling_ffmpeg")
+@pytest.mark.parametrize("mode", [RenderMode.MIX, RenderMode.FALLBACK])
+@pytest.mark.parametrize("repeats", [True, False])
+def test_렌더러는_카메라_소리만_읽는_입력의_오류도_녹음이_아니라_원본_영상의_오류로_본다(
+    tmp_path: Path, mode: RenderMode, repeats: bool
+) -> None:
+    plan = replace(_source_plan(tmp_path), mode=mode)
+    stderr = _CAMERA_READ_ERROR.replace("in#0", "in#2")
+    reads = _CameraReads(render_stderr=stderr, reread_stderr=_CAMERA_READ_ERROR if repeats else "")
+
+    if repeats:
+        assert _render_with(reads, plan).read_bytes() == b"rendered"
+    else:
+        with pytest.raises(RenderError, match=_UNREAD_VIDEO):
+            _render_with(reads, plan)
+
+    assert len(reads.rereads) == 1
+
+
 @pytest.mark.parametrize(
     ("returncode", "stderr"),
     [
@@ -2376,3 +2476,60 @@ def test_렌더러는_음량_안전_렌더에서_원본_영상을_읽지_못하�
 
     assert error.value.report.validation_failures[0].startswith(f"render error: {_UNREAD_VIDEO}")
     analyzer.measure_output.assert_not_called()
+
+
+def _stalled_when(stalled: Callable[[list[str]], bool]) -> Callable[..., CompletedProcess[str]]:
+    """stalled에 맞는 명령은 쓰던 출력을 남긴 채 멈추고, 나머지는 카메라 읽기 오류를 남기며 끝나는 FFmpeg 대역."""
+
+    def run(command: list[str], *, timeout: float | None = None) -> CompletedProcess[str]:
+        if command[-1].endswith(".mp4") and "-movflags" in command:
+            Path(command[-1]).write_bytes(b"partial")
+        if stalled(command):
+            raise CommandStalledError
+        return CompletedProcess(command, 0, "", _CAMERA_READ_ERROR)
+
+    return run
+
+
+@pytest.mark.parametrize("copy", [pytest.param(True, id="copy"), pytest.param(False, id="encode")])
+@pytest.mark.parametrize("stalled_output", ["mp4", "null"], ids=["render", "video-check"])
+def test_렌더러는_멈춘_FFmpeg를_libx265로_다시_시도하지_않고_기존_결과를_보존한다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: bool, stalled_output: str
+) -> None:
+    plan = _source_plan(tmp_path, copy=copy)
+    plan.output_path.parent.mkdir()
+    plan.output_path.write_bytes(b"original")
+    run = MagicMock(side_effect=_stalled_when(lambda command: ("null" in command) == (stalled_output == "null")))
+    monkeypatch.setattr("recordersync.render.run_command", run)
+
+    with pytest.raises(RenderStalledError, match=re.escape(STALLED_REASON)):
+        FFmpegRenderer().render(plan)
+
+    assert run.call_count == (1 if stalled_output == "mp4" else 2)
+    assert plan.output_path.read_bytes() == b"original"
+    assert list(plan.output_path.parent.iterdir()) == [plan.output_path]
+
+
+@pytest.mark.parametrize("stalled_step", ["input-analysis", "render", "output-analysis"])
+def test_음량_안전_렌더는_어느_단계에서_멈춰도_사유와_음량_보고서를_함께_남긴다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stalled_step: str
+) -> None:
+    plan = replace(_source_plan(tmp_path), audio_level_policy=_audio_level_policy())
+    analyzer = FFmpegAudioAnalyzer()
+    metrics = _audio_metrics(integrated_loudness_lufs=-20.0, true_peak_dbtp=-6.0)
+    if stalled_step != "input-analysis":
+        monkeypatch.setattr(analyzer, "measure_render_input", lambda *arguments: metrics)
+    stalls = {
+        "input-analysis": lambda command: "null" in command,
+        "render": lambda command: "-movflags" in command,
+        "output-analysis": lambda command: command[0] == "ffprobe",
+    }
+    monkeypatch.setattr("recordersync.render.run_command", _stalled_when(stalls[stalled_step]))
+    monkeypatch.setattr("recordersync.render.reads_to_end", lambda source: True)
+
+    with pytest.raises(AudioLevelRenderError) as error:
+        FFmpegRenderer(audio_analyzer=analyzer).render_with_report(plan)
+
+    assert str(error.value) == STALLED_REASON
+    assert STALLED_REASON in error.value.report.validation_failures[0]
+    assert list(plan.output_path.parent.iterdir()) == []

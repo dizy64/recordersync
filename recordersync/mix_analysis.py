@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from scipy.signal import welch
 
 from recordersync.audio_levels import AudioLevelMetrics, parse_ebur128_summary
-from recordersync.decoding import require_complete_input, run_streaming
+from recordersync.decoding import CommandStalledError, require_complete_input, run_streaming
 from recordersync.render import (
     DEFAULT_MIX_AUDIO_LEVEL_POLICY,
     MixPolicy,
@@ -388,6 +388,8 @@ class FFmpegMixAnalyzer:
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"{source.value} analysis timed out") from exc
+        except CommandStalledError as exc:
+            raise RuntimeError(str(exc)) from exc
         require_complete_input(stderr)
         if returncode != 0:
             lines = [line.strip() for line in stderr.splitlines() if line.strip()]

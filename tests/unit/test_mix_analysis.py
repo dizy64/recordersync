@@ -16,7 +16,7 @@ import pytest
 from numpy.typing import NDArray
 
 from recordersync.audio_levels import AudioLevelMetrics
-from recordersync.decoding import InputLostError, interruptible_executor
+from recordersync.decoding import STALLED_REASON, CommandStalledError, InputLostError, interruptible_executor
 from recordersync.media import VideoInfo
 from recordersync.mix_analysis import (
     FFmpegMixAnalyzer,
@@ -298,6 +298,13 @@ def test_자동_mix_분석은_timeout을_영상별_실패로_격리한다() -> N
         recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
 
     assert recommendation.failures == ("camera analysis error: camera analysis timed out",)
+
+
+def test_자동_mix_분석은_멈춘_FFmpeg를_영상별_실패로_격리한다() -> None:
+    with patch("recordersync.mix_analysis.run_streaming", side_effect=CommandStalledError()):
+        recommendation = FFmpegMixAnalyzer().recommend(_render_plan())
+
+    assert recommendation.failures == (f"camera analysis error: {STALLED_REASON}",)
 
 
 def test_자동_mix_분석은_EBU_R128_요약_누락을_실패로_보고한다() -> None:

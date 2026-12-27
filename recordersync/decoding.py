@@ -10,24 +10,40 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import CancelledError, Executor, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
+from typing import Any
 from xml.parsers.expat import ExpatError
+
+from recordersync.process_activity import StallDetector, StallPolicy, read_activity
 
 # 12코어에서 8개로 늘려도 더 빨라지지 않았다.
 _MAX_WORKERS = 6
 _DISKUTIL_TIMEOUT_SECONDS = 5.0
 _READ_BYTES = 65_536
 _STOP_CHECK_SECONDS = 0.1
+STALL_LIMIT_MINUTES = 10
+_STALL_POLICY = StallPolicy(limit_seconds=STALL_LIMIT_MINUTES * 60.0, min_cpu_seconds=1.0, check_seconds=1.0)
+# 응답 없는 디스크를 기다리는 명령은 강제로 끝내도 디스크가 답할 때까지 사라지지 않는다.
+_KILL_WAIT_SECONDS = 10.0
 # FFmpeg는 터미널에서 실행되면 키 입력을 받으려고 터미널 설정을 바꾼다. 여러 개를 함께 실행하면 서로 바꾼 설정을
 # 되돌려 배치가 끝난 뒤에도 입력한 글자가 보이지 않는 상태로 남는다.
 _NO_INPUT = subprocess.DEVNULL
 # FFmpeg는 읽는 도중 볼륨이 분리돼도 입력이 끝난 것으로 보고 종료 코드 0으로 끝나며 이 문구만 남긴다.
 DEMUX_ERROR = "Error during demuxing"
+STALLED_REASON = f"FFmpeg was stopped after making no progress for {STALL_LIMIT_MINUTES} minutes"
 
 
 class InputLostError(Exception):
     """작업 풀에서 실행한 명령이 입력을 끝까지 읽지 못한 경우."""
+
+
+class CommandStalledError(Exception):
+    """오래 진행하지 않아 명령을 끝낸 경우."""
+
+    def __init__(self) -> None:
+        super().__init__(STALLED_REASON)
 
 
 class _WorkerThread(threading.local):
@@ -115,31 +131,45 @@ def require_complete_input(stderr: str) -> None:
         raise InputLostError(stderr.strip())
 
 
+@contextmanager
+def _run_process(command: list[str], *, text: bool) -> Iterator[tuple[subprocess.Popen[Any], StallDetector]]:
+    """명령을 실행하고, 블록을 예외로 벗어나면 끝낸다. 끝내도 사라지지 않는 명령은 잠시만 기다리고 남겨 둔다."""
+
+    process = subprocess.Popen(command, stdin=_NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text)
+    try:
+        yield process, StallDetector(partial(read_activity, process.pid), _STALL_POLICY)
+    except BaseException:
+        process.kill()
+        raise
+    finally:
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(_KILL_WAIT_SECONDS)
+
+
 def run_command(command: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     """명령이 끝나기를 기다려 종료 코드와 출력을 반환한다.
 
-    시간을 넘기면 `subprocess.TimeoutExpired`, 작업 풀이 중단되면 `CancelledError`를 내며 어느 쪽이든 명령을 끝낸다.
-    작업 풀에서는 입력이 끊긴 결과도 반환하지 않는다.
+    진행이 없으면 `CommandStalledError`, 시간을 넘기면 `subprocess.TimeoutExpired`, 작업 풀이 중단되면
+    `CancelledError`를 내며 모두 명령을 끝낸다. 작업 풀에서는 입력이 끊긴 결과도 반환하지 않는다.
     """
 
     started_at = time.monotonic()
-    with subprocess.Popen(
-        command, stdin=_NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    ) as process:
-        try:
-            while not _worker_thread.stop.is_set():
-                try:
-                    stdout, stderr = process.communicate(timeout=_STOP_CHECK_SECONDS)
-                except subprocess.TimeoutExpired:
-                    if timeout is not None and time.monotonic() - started_at > timeout:
-                        raise subprocess.TimeoutExpired(command, timeout) from None
-                    continue  # 읽은 출력은 process에 남아 있어 다시 기다려도 잃지 않는다.
-                require_complete_input(stderr)
-                return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-            raise CancelledError
-        except BaseException:
-            process.kill()
-            raise
+    with _run_process(command, text=True) as (process, stall):
+        while not _worker_thread.stop.is_set():
+            try:
+                stdout, stderr = process.communicate(timeout=_STOP_CHECK_SECONDS)
+            except subprocess.TimeoutExpired:
+                if timeout is not None and time.monotonic() - started_at > timeout:
+                    raise subprocess.TimeoutExpired(command, timeout) from None
+                if stall.is_stalled():
+                    raise CommandStalledError from None
+                continue  # 읽은 출력은 process에 남아 있어 다시 기다려도 잃지 않는다.
+            require_complete_input(stderr)
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        raise CancelledError
 
 
 def run_streaming(
@@ -151,38 +181,36 @@ def run_streaming(
 ) -> tuple[int, str]:
     """명령을 실행하며 stdout을 block_bytes씩 넘기고, 종료 코드와 stderr를 반환한다.
 
-    끝에 남은 짧은 출력은 명령이 성공했을 때만 넘긴다. 시간을 넘기면 `subprocess.TimeoutExpired`, 작업 풀이
-    중단되면 `CancelledError`를 내며 어느 쪽이든 명령을 끝낸다.
+    끝에 남은 짧은 출력은 명령이 성공했을 때만 넘긴다. 진행이 없으면 `CommandStalledError`, 시간을 넘기면
+    `subprocess.TimeoutExpired`, 작업 풀이 중단되면 `CancelledError`를 내며 모두 명령을 끝낸다.
     """
 
     deadline = time.monotonic() + timeout
     output, errors = bytearray(), bytearray()
     with (
-        subprocess.Popen(command, stdin=_NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process,
+        _run_process(command, text=False) as (process, stall),
         selectors.DefaultSelector() as selector,
     ):
-        try:
-            for pipe, buffer in ((process.stdout, output), (process.stderr, errors)):
-                if pipe is not None:
-                    selector.register(pipe, selectors.EVENT_READ, buffer)
-            while selector.get_map():
-                for key, _ in selector.select(_STOP_CHECK_SECONDS):
-                    data = os.read(key.fd, _READ_BYTES)
-                    if data:
-                        key.data.extend(data)
-                    else:
-                        selector.unregister(key.fileobj)
-                if len(output) >= block_bytes:
-                    on_output(output[:block_bytes])
-                    del output[:block_bytes]
-                if _worker_thread.stop.is_set():
-                    raise CancelledError
-                if time.monotonic() > deadline:
-                    raise subprocess.TimeoutExpired(command, timeout)
-            process.wait(max(0.0, deadline - time.monotonic()))
-        except BaseException:
-            process.kill()
-            raise
+        for pipe, buffer in ((process.stdout, output), (process.stderr, errors)):
+            if pipe is not None:
+                selector.register(pipe, selectors.EVENT_READ, buffer)
+        while selector.get_map():
+            for key, _ in selector.select(_STOP_CHECK_SECONDS):
+                data = os.read(key.fd, _READ_BYTES)
+                if data:
+                    key.data.extend(data)
+                else:
+                    selector.unregister(key.fileobj)
+            if len(output) >= block_bytes:
+                on_output(output[:block_bytes])
+                del output[:block_bytes]
+            if _worker_thread.stop.is_set():
+                raise CancelledError
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(command, timeout)
+            if stall.is_stalled():
+                raise CommandStalledError
+        process.wait(max(0.0, deadline - time.monotonic()))
     if process.returncode == 0 and output:
         on_output(output)
     return process.returncode, errors.decode("utf-8", errors="replace")

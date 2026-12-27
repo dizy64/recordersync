@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import cast
 
 from recordersync.audio_levels import AudioLevelMetrics, AudioLevelPolicy, AudioLevelReport
+from recordersync.decoding import STALL_LIMIT_MINUTES, STALLED_REASON
 from recordersync.mix_analysis import MixRecommendation, MixSourceMetrics
 from recordersync.models import AudioMatch, MatchStatus, RecordingSession
 from recordersync.recommendation import (
@@ -37,6 +38,8 @@ class ReportLanguage(StrEnum):
     KO = "ko"
     EN = "en"
 
+
+_KOREAN_STALLED_REASON = f"FFmpeg가 {STALL_LIMIT_MINUTES}분 동안 진행하지 않아 중단했습니다"
 
 _KOREAN_REASONS = {
     "All recording sessions are shorter than the video feature": "모든 녹음 세션이 영상 오디오 특징보다 짧습니다.",
@@ -65,6 +68,7 @@ _KOREAN_REASONS = {
     "Input audio analysis failed": "입력 오디오 음량 분석에 실패했습니다.",
     "Final AAC validation failed": "최종 AAC 음량 검증에 실패했습니다.",
     "Automatic mix analysis failed": "자동 mix 분석에 실패했습니다.",
+    STALLED_REASON: f"{_KOREAN_STALLED_REASON}.",
 }
 
 _KOREAN_REASON_PREFIXES = {
@@ -87,6 +91,7 @@ _KOREAN_REASON_PREFIXES = {
     "Recorder audio could not be read to the end: ": "녹음을 끝까지 읽지 못했습니다: ",
     "Source video could not be read to the end: ": "원본 영상을 끝까지 읽지 못했습니다: ",
     "Failed to publish output: ": "출력 파일을 공개하지 못했습니다: ",
+    f"{STALLED_REASON}: ": f"{_KOREAN_STALLED_REASON}: ",
 }
 
 _VIDEO_DECISION_REASONS = {

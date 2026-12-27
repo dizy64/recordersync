@@ -17,7 +17,7 @@ from typing import Any, BinaryIO
 
 import numpy as np
 
-from recordersync.decoding import DEMUX_ERROR, run_streaming
+from recordersync.decoding import DEMUX_ERROR, CommandStalledError, run_streaming
 from recordersync.matching import FeatureTimeline, FloatArray, MultibandFeatureBuilder
 from recordersync.models import AudioChunk, RecordingSession
 from recordersync.sessions import natural_sort_key
@@ -529,6 +529,8 @@ class FFmpegTools:
                 )
             except subprocess.TimeoutExpired as exc:
                 raise MediaError(f"Timed out extracting audio features: {path}") from exc
+            except CommandStalledError as exc:
+                raise MediaError(f"{exc}: {path}") from exc
             if returncode == 0 and DEMUX_ERROR in stderr and not reads_to_end(source):
                 raise MediaError(
                     f"Failed to decode audio from {path}: the file could not be read to the end: {stderr.strip()}"

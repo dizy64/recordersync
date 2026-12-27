@@ -21,6 +21,7 @@ from recordersync.media import VideoInfo
 from recordersync.mix_analysis import FFmpegMixAnalyzer, MixProfile, MixRecommendation
 from recordersync.models import AudioChunk, AudioMatch, MatchStatus, RecordingSession
 from recordersync.pipeline import AnalysisBundle, RecorderSyncPipeline
+from recordersync.process_activity import StallPolicy
 from recordersync.render import (
     FFmpegCommandBuilder,
     FFmpegRenderer,
@@ -466,6 +467,78 @@ def test_동시에_렌더하다_입력을_끝까지_읽지_못한_영상은_다�
         assert len(starts) == (2 if name in {"clip-1", "clip-2"} else 1)
         assert all(events[index + 1] == f"end {name}" for index in starts[1:])
     assert list((tmp_path / "output").glob(".*")) == []
+
+
+@pytest.fixture
+def short_stall_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        decoding, "_STALL_POLICY", StallPolicy(limit_seconds=1.0, min_cpu_seconds=0.05, check_seconds=0.05)
+    )
+
+
+@pytest.mark.usefixtures("short_stall_limit")
+@pytest.mark.parametrize(("storage", "stalled"), [("ssd", "clip-1"), ("hdd", "clip-1"), ("hdd", "encode-1")])
+def test_멈춘_렌더만_오류로_남기고_나머지_영상은_계속_렌더한다(
+    tmp_path: Path, fake_ffmpeg: Callable[[str], str], monkeypatch: pytest.MonkeyPatch, storage: str, stalled: str
+) -> None:
+    monkeypatch.setattr(decoding, "_is_solid_state", lambda device: storage == "ssd")
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    log = tmp_path / "log"
+    ffmpeg = fake_ffmpeg(
+        "name = os.path.basename(output).split('.')[1]\n"
+        f"open({str(log)!r}, 'a').write(name + '\\n')\n"
+        "open(output, 'w').write('new')\n"
+        f"if name == {stalled!r}: time.sleep(60)"
+    )
+    names = ["clip-0", stalled, "clip-2", "encode-3", "clip-4"]
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    for name in names:
+        (output_dir / f"{name}.mp4").write_text("old")
+
+    report = RecorderSyncPipeline(renderer=FFmpegRenderer(FFmpegCommandBuilder(ffmpeg))).process(
+        _bundle(tmp_path / "video", *names), output_dir, overwrite=True
+    )
+
+    assert [(match.status, match.reason) for match in report.matches] == [
+        (MatchStatus.ERROR, decoding.STALLED_REASON) if name == stalled else (MatchStatus.MATCHED, None)
+        for name in names
+    ]
+    assert {path.name: path.read_text() for path in output_dir.iterdir()} == {
+        f"{name}.mp4": "old" if name == stalled else "new" for name in names
+    }
+    # 다시 시도하거나 libx265로 바꿔 실행하지 않는다.
+    assert sorted(log.read_text().split()) == sorted(names)
+
+
+@pytest.mark.usefixtures("solid_state", "short_stall_limit")
+def test_입력이_끊긴_영상을_다시_렌더하는_흐름에서도_멈춘_렌더만_오류로_남긴다(
+    tmp_path: Path, fake_ffmpeg: Callable[[str], str]
+) -> None:
+    # clip-0의 입력이 끊기면 실행 중인 렌더를 모두 기다린 뒤 혼자 다시 만든다.
+    # 함께 실행한 clip-1과 그 뒤에 실행한 clip-5가 멈춘다.
+    log = tmp_path / "log"
+    ffmpeg = fake_ffmpeg(
+        "name = os.path.basename(output).split('.')[1]\n"
+        f"with open({str(log)!r}, 'a') as file: file.write(name + '\\n')\n"
+        f"again = open({str(log)!r}).read().split().count(name) > 1\n"
+        "open(output, 'w').write('full')\n"
+        "if name in ('clip-1', 'clip-5'): time.sleep(60)\n"
+        "if name == 'clip-0' and not again: print('[in#0/mov @ 0x1] Error during demuxing: gone', file=sys.stderr)"
+    )
+    names = [f"clip-{index}" for index in range(7)]
+
+    report = RecorderSyncPipeline(renderer=FFmpegRenderer(FFmpegCommandBuilder(ffmpeg))).process(
+        _bundle(tmp_path / "video", *names), tmp_path / "output"
+    )
+
+    finished = [name for name in names if name not in {"clip-1", "clip-5"}]
+    assert [match.video_path.stem for match in report.matches if match.status is MatchStatus.MATCHED] == finished
+    assert [match.reason for match in report.matches if match.status is MatchStatus.ERROR] == [
+        decoding.STALLED_REASON
+    ] * 2
+    assert sorted(path.name for path in (tmp_path / "output").iterdir()) == [f"{name}.mp4" for name in finished]
+    assert log.read_text().split().count("clip-0") == 2
 
 
 @pytest.mark.usefixtures("solid_state")

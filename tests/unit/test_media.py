@@ -6,6 +6,7 @@ import errno
 import io
 import json
 import os
+import re
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from recordersync.decoding import STALLED_REASON, CommandStalledError
 from recordersync.matching import build_multiband_features
 from recordersync.media import (
     FFPROBE_TIMEOUT_SECONDS,
@@ -579,6 +581,14 @@ def test_원래_손상된_파일은_읽기_오류가_남아도_읽은_만큼_특
     features = FFmpegTools(ffmpeg_path=ffmpeg.path).extract_features(recording)
 
     assert features.tobytes() == build_multiband_features(samples).tobytes()
+
+
+def test_특징_추출은_FFmpeg가_멈추면_사유와_파일을_담은_미디어_오류를_발생시킨다() -> None:
+    with (
+        patch("recordersync.media.run_streaming", side_effect=CommandStalledError()),
+        pytest.raises(MediaError, match=rf"^{re.escape(STALLED_REASON)}: clip\.mov$"),
+    ):
+        FFmpegTools().extract_features(Path("clip.mov"))
 
 
 def test_특징_추출은_제한_시간을_넘기면_미디어_오류를_발생시킨다(

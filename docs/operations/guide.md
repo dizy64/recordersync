@@ -220,6 +220,8 @@ recordersync process /path/to/media \
 
 같은 배치에서 `clip.mov`와 `clip.m4v`처럼 확장자만 다르거나 대소문자·유니코드 정규화만 다른 이름의 영상은 같은 출력 파일이 되므로, 어느 영상을 남길지 고르지 않고 모두 오류로 남긴다. 대소문자를 구분하는 볼륨에서도 같은 기준으로 거부한다. 원본 이름을 바꾸거나 폴더를 나눠 실행한다. 원본 경로가 바뀌면 분석 리포트를 재사용할 수 없으므로 `analyze`부터 다시 실행한다. 출력 자리에 같은 이름의 폴더가 있으면 해당 영상만 오류로 남기고 나머지 영상은 계속 처리한다. `--output-dir`이나 그 상위 경로가 파일이면 그 아래의 기본 리포트도 쓸 수 없으므로 분석 전에 종료 코드 1로 끝난다. `--report`를 따로 지정했거나 dry-run이면 렌더 대상 영상을 모두 `Output directory must be a folder` 오류로 남긴다. 녹음 조각이 출력 경로의 실제 파일을 가리키는 링크이면 그 출력도 렌더하지 않는다. `--overwrite` 없이 실행하면 렌더 중 같은 이름으로 생긴 파일과 출력 자리의 끊어진 링크도 교체하지 않고 `Output already exists`로 남긴다.
 
+렌더에는 전체 제한 시간이 없다. FFmpeg가 10분 동안 읽지도 쓰지도 계산하지도 않을 때만 멈춘 것으로 보고 그 영상을 오류로 남긴 뒤 나머지 영상을 계속 처리한다. 자동으로 다시 렌더하지는 않는다. 배치가 끝나면 종료 코드 2로 끝나므로 리포트에서 해당 영상을 찾아 다시 실행한다.
+
 카메라 stereo를 주 음원으로 유지하면서 외부 녹음을 보강하려면 명시적으로 mix를 사용한다. 기본값은 카메라 1.0, 외부 `-12dB` 상당, 외부 HP80이다. 합산 결과를 `-16 LUFS`, 최대 `-1 dBTP`, stereo, `0.5 LU` 허용 오차로 검증한다. 카메라와 외부 입력이 mono이면 추가 gain 없이 dual-mono로 복사하고 stereo이면 그대로 유지한다. 3채널 이상 입력은 자동 downmix하지 않고 오류로 보고한다.
 
 ```bash
@@ -375,6 +377,8 @@ esac
 | `FFmpeg video stream copy failed` | 원본 스트림을 MP4로 다시 담는 중 실패. FFmpeg stderr를 확인하고 필요하면 `--video-mode encode`를 명시 |
 | `Recorder audio could not be read to the end` | 렌더 중 녹음을 끝까지 읽지 못함. 녹음 볼륨의 연결과 녹음 파일이 재생되는지 확인하고 해당 영상을 다시 실행. 결과는 만들지 않으며 기존 결과는 그대로 있음 |
 | `Source video could not be read to the end` | 렌더 중 원본 영상을 끝까지 읽지 못함. 영상 볼륨의 연결을 확인하고 해당 영상을 다시 실행. 연결에 문제가 없으면 파일을 다른 디스크로 복사할 수 있는지 확인. 결과는 만들지 않으며 기존 결과는 그대로 있음 |
+| `FFmpeg가 10분 동안 진행하지 않아 중단했습니다`(`FFmpeg was stopped after making no progress for 10 minutes`) | FFmpeg가 10분 동안 읽지도 쓰지도 계산하지도 않아 끝냄. 결과는 만들지 않으며 기존 결과와 다른 영상의 결과는 그대로 있음. 해당 영상을 다시 실행. 되풀이되면 `ffmpeg -version`을 확인해 FFmpeg를 9.1 이상으로 올리고(`brew upgrade ffmpeg`), 그래도 같으면 원본, 녹음, 출력 폴더가 있는 디스크의 연결을 확인 |
+| 렌더가 몇 시간째 끝나지 않고 위 오류도 나지 않음 | FFmpeg가 느리게라도 진행하고 있거나 디스크의 응답을 기다리고 있음. 네트워크 디스크는 저장이 끝나기를 오래 기다릴 수 있음. 디스크가 응답하는지 Finder에서 확인하고, 응답하지 않으면 연결을 끊었다 다시 연결 |
 | `Output path is shared with another video in this batch` | 확장자나 대소문자·유니코드 정규화만 다른 원본이 같은 `<stem>.mp4`가 됨. 원본 이름을 바꾸거나 폴더를 나눠 실행 |
 | `Output path is an existing directory` | 출력 자리에 같은 이름의 폴더가 있음. 폴더를 옮기거나 다른 `--output-dir`을 지정 |
 | `Output directory must be a folder` | `--output-dir`이나 그 상위 경로가 파일 또는 끊어진 링크. 폴더 경로를 지정 |
