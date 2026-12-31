@@ -1,8 +1,10 @@
 name: Cache Maintenance
 
-on:
+'on':
   schedule:
-    - cron: '17 3 */5 * *'
+    # 한 번 건너뛰어도 예약 간격은 최대 6일이다. 캐시의 기본 만료 기간은 7일이다.
+    # 공개 저장소에서 60일간 활동이 없으면 예약이 중단된다. Actions → Cache Maintenance → Enable workflow로 다시 켠다.
+    - cron: '17 3 */3 * *'
   workflow_dispatch:
 
 concurrency:
@@ -11,9 +13,12 @@ concurrency:
 
 jobs:
   keep-alive:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      cache-key: ${{ steps.uv.outputs.cache-key }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -24,7 +29,7 @@ jobs:
           enable-cache: true
           python-version: "3.14"
           save-cache: false
-      - name: 캐시 복원 결과 기록
+      - name: 캐시 복원 결과 확인
         if: always()
         env:
           CACHE_HIT: ${{ steps.uv.outputs.cache-hit }}
@@ -32,9 +37,16 @@ jobs:
         run: |
           printf '### uv 캐시 복원\n\n- cache-hit: `%s`\n- 키: `%s`\n' \
             "${CACHE_HIT:-확인 불가}" "${CACHE_KEY:-확인 불가}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$CACHE_HIT" != "true" || -z "$CACHE_KEY" ]]; then
+            message="uv 캐시 복원을 확인하지 못했습니다. main 브랜치의 CI 워크플로를 다시 실행해 캐시를 생성하세요."
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
   purge:
     needs: keep-alive
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,4 +59,5 @@ jobs:
       - name: 종료된 PR과 main의 이전 캐시 정리
         env:
           GH_TOKEN: ${{ github.token }}
+          PROTECTED_CACHE_KEY: ${{ needs.keep-alive.outputs.cache-key }}
         run: python3 scripts/cache_maintenance.py
