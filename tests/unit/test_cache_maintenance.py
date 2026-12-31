@@ -190,8 +190,12 @@ def test_마지막_PR_조회가_실패하면_앞서_확인한_종료_PR과_main�
 def test_캐시_목록에_누락이나_중복이_있으면_삭제하지_않는다(
     monkeypatch: pytest.MonkeyPatch, summary: Path, count: int
 ) -> None:
-    gh = _mock_gh(monkeypatch, _response([{"total_count": 2, "actions_caches": [_cache(1, key="old")] * count}]))
-    with pytest.raises(ValueError, match="캐시"):
+    gh = _mock_gh(
+        monkeypatch,
+        _response([{"total_count": 2, "actions_caches": [_cache(1)] * count}]),
+        _response([[]]),
+    )
+    with pytest.raises(ValueError, match=r"일치하지 않습니다|중복되었습니다"):
         main([])
     assert all("DELETE" not in call.args[0] for call in gh.call_args_list)
 
@@ -267,6 +271,12 @@ def test_예약과_수동_실행은_main에서만_허용한다(workflow: dict[st
     jobs = workflow["jobs"]
     assert set(jobs) == {"keep-alive", "purge"}
     assert all(job["if"] == "github.ref == 'refs/heads/main'" for job in jobs.values())
+
+
+def test_캐시_복원과_정리의_실행_시간을_제한한다(workflow: dict[str, Any]) -> None:
+    jobs = workflow["jobs"]
+    assert jobs["keep-alive"]["timeout-minutes"] == 10
+    assert jobs["purge"]["timeout-minutes"] == 5
 
 
 def test_복원에_성공해야_정리_작업에만_삭제_권한과_보호_키가_전달된다(workflow: dict[str, Any]) -> None:
