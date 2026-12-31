@@ -23,21 +23,12 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_api.py` | 외부 소비자용 세션·매칭·영상별 오류 격리·영상/세션 인덱스 식별 검증·다중 세션 렌더 계획 API |
 | `test_report.py` | JSON v3, 음량과 auto mix 정책/측정/검증, 부분 구간/사용률, 추천 명령, 한국어·영어 목록 |
 | `test_recommendation.py` | 영상별/배치 replace·fallback 추천과 보수적인 보류 경계 |
-| `test_cache_maintenance.py` | CI 캐시 복원 설정과 권한, 복원한 키와 열린 PR 보호, 종료된 PR 재확인, 복원·목록 검증 실패 시 삭제 중단 |
 | `test_check_markdown_links.py` | 로컬 링크, 외부 URL, 코드 블록, 저장소 이탈, CLI 오류 목록 |
 | `test_check_release_version.py` | 프로젝트·패키지·잠금 파일·태그 일치, 다음 버전 계산과 중복 반영 방지 |
 | `test_report_json_schema.py` | Draft 2020-12 적합성, 실제 payload, 문서 예시, 잘못된 상태·미지 필드 거부 |
 | `e2e/test_cli_pipeline.py` | 분할 WAV, 세로 해상도/FPS, VFR 프레임 타임스탬프, conservative/auto 안전 mix·다중 구간 fallback 렌더, 반복 끝 구간 drift 차단 |
 
 새 테스트 파일을 추가하거나 책임이 바뀌면 이 지도만 갱신한다.
-
-## GitHub Actions 캐시 유지와 정리
-
-[Cache Maintenance](../../.github/workflows/cache-maintenance.yml)는 `main`에서만 실행한다. [기본 만료 기간 7일](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) 안에 한 번의 실행 실패를 견디도록 매월 1일부터 3일 간격으로 UTC 03:17에 캐시를 복원한다. 복원에 실패하면 정리도 중단한다. 이때 `main`의 최신 [CI](../../.github/workflows/ci.yml)를 다시 실행해 캐시를 만든 뒤 Cache Maintenance를 수동 실행한다.
-
-복원한 키가 `main` 목록에서 확인되면 같은 키 중 마지막 접근 시각, 생성 시각, ID 순으로 가장 최근인 항목을 보호한다. 복원과 정리 사이에 CI가 저장한 캐시를 지우지 않도록 보호 항목보다 나중에 생성된 `main` 캐시도 키와 관계없이 보존한다. 정리 대상은 `main`의 나머지 `setup-uv-` 캐시와 종료를 재확인한 PR의 병합 캐시다. `GITHUB_REPOSITORY=dizy64/recordersync python3 scripts/cache_maintenance.py --dry-run`으로 삭제 없이 확인할 수 있다. `PROTECTED_CACHE_KEY`를 생략한 점검에서는 `main`을 모두 보존한다.
-
-공개 저장소에 60일간 활동이 없으면 GitHub가 예약 실행을 자동으로 비활성화한다. [Actions → Cache Maintenance → Enable workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows#enabling-a-workflow)에서 다시 켠다.
 
 ## Markdown 링크 검사
 
