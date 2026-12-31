@@ -94,7 +94,13 @@ def main_caches_to_delete(caches: list[Cache], protected_cache_key: str) -> list
     protected = max(matches, key=_recency, default=None)
     if protected is None:
         raise ValueError("main의 uv 캐시에서 PROTECTED_CACHE_KEY와 일치하는 키를 찾을 수 없습니다")
-    return [cache for cache in uv_caches if cache["id"] != protected["id"]]
+    # 복원과 목록 조회 사이에 main CI가 다른 키로 새 캐시를 저장할 수 있다.
+    protected_created_at = _timestamp(protected["created_at"])
+    return [
+        cache
+        for cache in uv_caches
+        if cache["id"] != protected["id"] and _timestamp(cache["created_at"]) <= protected_created_at
+    ]
 
 
 def main(argv: list[str] | None = None) -> None:

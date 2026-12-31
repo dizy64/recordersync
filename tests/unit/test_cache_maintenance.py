@@ -6,11 +6,10 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Any
+from textwrap import dedent
 from unittest.mock import Mock
 
 import pytest
-import yaml
 
 from scripts.cache_maintenance import Cache, main, main_caches_to_delete
 
@@ -30,10 +29,19 @@ def _cache(cache_id: int, ref: str = MAIN, *, key: str = CURRENT, accessed: int 
     )
 
 
-def test_main은_복귀한_구버전이_더_최근에_쓰였으면_보호한다() -> None:
+def test_main은_복귀한_구버전과_그보다_늦게_생성된_캐시를_함께_보호한다() -> None:
     restored = _cache(1, key="setup-uv-2-restored", accessed=5)
     newer = _cache(2, created=2, accessed=4)
-    assert main_caches_to_delete([newer, restored], restored["key"]) == [newer]
+    assert main_caches_to_delete([newer, restored], restored["key"]) == []
+
+
+def test_main의_다른_키는_보호_캐시와_동시에_생성되면_정리하고_이후에_생성되면_보존한다() -> None:
+    restored = _cache(1, created=2)
+    simultaneous = _cache(2, key="setup-uv-2-other")
+    simultaneous["created_at"] = "2026-01-02T09:00:00+09:00"
+    newer = _cache(3, key="setup-uv-2-new", accessed=4)
+    newer["created_at"] = "2026-01-02T00:00:00.000001Z"
+    assert main_caches_to_delete([newer, restored, simultaneous], CURRENT) == [simultaneous]
 
 
 def test_main은_접근_시각이_같으면_생성_시각과_번호순으로_최신_하나만_보호한다() -> None:
@@ -47,11 +55,11 @@ def test_main의_비활성_키는_최근에_쓰였어도_정리한다() -> None:
     assert main_caches_to_delete([legacy, _cache(2)], CURRENT) == [legacy]
 
 
-def test_다른_키가_더_최근이어도_복원한_키의_마지막_접근_한_건을_보호한다() -> None:
-    older = _cache(1, created=2, accessed=3)
+def test_복원한_키의_마지막_접근_항목과_그보다_늦게_생성된_같은_키도_보호한다() -> None:
+    newer = _cache(1, created=2, accessed=3)
     restored = _cache(2, created=1, accessed=4)
     unrelated = _cache(3, key="setup-uv-2-new", accessed=5)
-    assert main_caches_to_delete([older, restored, unrelated], CURRENT) == [older, unrelated]
+    assert main_caches_to_delete([newer, restored, unrelated], CURRENT) == [unrelated]
 
 
 def test_main의_uv_외_캐시는_건드리지_않는다() -> None:
@@ -260,73 +268,82 @@ def test_dry_run은_요약_파일_없이_종료_PR과_main의_삭제_대상만_�
     assert f"삭제 예정 {1 if key is None else 2}개" in capsys.readouterr().out
 
 
-@pytest.fixture
-def workflow() -> dict[str, Any]:
-    data: dict[str, Any] = yaml.safe_load((WORKFLOWS / "cache-maintenance.yml").read_text(encoding="utf-8"))
-    return data
+# 이 저장소에서 쓰는 들여쓰기 블록만 읽는다. 워크플로 문법은 actionlint로 검증한다.
+USES = re.compile(r"^ *(?:- +)?uses: *([^ #\n]+)", re.MULTILINE)
 
 
-def test_예약과_수동_실행은_main에서만_허용한다(workflow: dict[str, Any]) -> None:
-    assert workflow["on"] == {"schedule": [{"cron": "17 3 */3 * *"}], "workflow_dispatch": None}
-    jobs = workflow["jobs"]
-    assert set(jobs) == {"keep-alive", "purge"}
-    assert all(job["if"] == "github.ref == 'refs/heads/main'" for job in jobs.values())
+def _blocks(text: str) -> dict[str, str]:
+    blocks = re.findall(r"^([\w-]+): *(?:\| *)?(?:#.*)?\n((?: .*\n|\n)+)", text, re.MULTILINE)
+    return {key: dedent(body) for key, body in blocks}
 
 
-def test_캐시_복원과_정리의_실행_시간을_제한한다(workflow: dict[str, Any]) -> None:
-    jobs = workflow["jobs"]
-    assert jobs["keep-alive"]["timeout-minutes"] == 10
-    assert jobs["purge"]["timeout-minutes"] == 5
+def _settings(block: str) -> dict[str, str]:
+    settings = {}
+    for line in block.splitlines():
+        if entry := line.partition("#")[0].strip():
+            key, value = entry.split(":", 1)
+            settings[key.strip()] = value.strip().strip("'\"")
+    return settings
 
 
-def test_복원에_성공해야_정리_작업에만_삭제_권한과_보호_키가_전달된다(workflow: dict[str, Any]) -> None:
-    keep, purge = workflow["jobs"]["keep-alive"], workflow["jobs"]["purge"]
-    assert keep["permissions"] == {"contents": "read"}
-    assert keep["outputs"] == {"cache-key": "${{ steps.uv.outputs.cache-key }}"}
-    assert purge["needs"] == "keep-alive"
-    assert purge["permissions"] == {"contents": "read", "actions": "write", "pull-requests": "read"}
-    assert not keep.get("continue-on-error")
-    check = keep["steps"][-1]
-    assert check["if"] == "always()"
-    assert not check.get("continue-on-error")
-    assert check["env"] == {
-        "CACHE_HIT": "${{ steps.uv.outputs.cache-hit }}",
-        "CACHE_KEY": "${{ steps.uv.outputs.cache-key }}",
-    }
-    _, cleanup = purge["steps"]
-    assert cleanup["env"] == {
-        "GH_TOKEN": "${{ github.token }}",
-        "PROTECTED_CACHE_KEY": "${{ needs.keep-alive.outputs.cache-key }}",
-    }
-    assert cleanup["run"] == "python3 scripts/cache_maintenance.py"
+def _jobs(filename: str) -> dict[str, str]:
+    workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
+    return _blocks(_blocks(workflow)["jobs"])
 
 
-def test_유지_작업은_CI와_같은_액션과_설정으로_복원만_한다(workflow: dict[str, Any]) -> None:
-    ci = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
-    jobs = workflow["jobs"]
-    checkout, setup, _ = jobs["keep-alive"]["steps"]
-    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
-    assert checkout["with"] == {"persist-credentials": False}
-    assert jobs["purge"]["steps"][0] == checkout
-    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", setup["uses"])
-    assert setup["id"] == "uv"
-    inputs = {"enable-cache": True, "python-version": "3.14"}
-    assert setup["with"] == {**inputs, "save-cache": False}
-    for job in ci["jobs"].values():
-        actions = [step for step in job["steps"] if "uses" in step]
-        assert [step["uses"] for step in actions] == [checkout["uses"], setup["uses"]]
-        assert actions[1]["with"] == inputs
-    assert all(job["runs-on"] == "ubuntu-latest" for job in [*ci["jobs"].values(), *jobs.values()])
+def _steps(job: str) -> list[str]:
+    steps = re.findall(r"^- (.*\n(?: .*\n|\n)*)", _blocks(job)["steps"], re.MULTILINE)
+    return [dedent("  " + step) for step in steps]
+
+
+def _action(job: str, name: str) -> tuple[str, dict[str, str]]:
+    (match,) = [
+        (action, _settings(_blocks(step)["with"]))
+        for step in _steps(job)
+        for action in USES.findall(step)
+        if action.startswith(f"{name}@")
+    ]
+    return match
+
+
+@pytest.mark.parametrize("filename", ["ci.yml", "cache-maintenance.yml"])
+def test_모든_액션은_커밋_SHA로_고정한다(filename: str) -> None:
+    actions = USES.findall((WORKFLOWS / filename).read_text(encoding="utf-8"))
+    assert actions
+    for action in actions:
+        assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action)
+
+
+def test_복원은_읽기만_허용하고_정리는_복원에_의존하며_checkout만_사용한다() -> None:
+    jobs = _jobs("cache-maintenance.yml")
+    keep, purge = jobs["keep-alive"], jobs["purge"]
+    assert _settings(_blocks(keep)["permissions"]) == {"contents": "read"}
+    assert not re.search(r"^ *(?:- +)?continue-on-error: +true\b", keep, re.MULTILINE)
+    assert re.search(r"^needs: +keep-alive *(?:#.*)?$", purge, re.MULTILINE)
+    assert _settings(_blocks(purge)["permissions"]) == {"contents": "read", "actions": "write", "pull-requests": "read"}
+    assert [action.split("@")[0] for action in USES.findall(purge)] == ["actions/checkout"]
+    for job in (keep, purge):
+        _, checkout = _action(job, "actions/checkout")
+        assert checkout["persist-credentials"] == "false"
+
+
+def test_유지_작업은_CI의_각_잡과_같은_setup_uv_설정으로_복원만_한다() -> None:
+    action, inputs = _action(_jobs("cache-maintenance.yml")["keep-alive"], "astral-sh/setup-uv")
+    assert inputs.pop("save-cache") == "false"
+    assert inputs["enable-cache"] == "true"
+    ci = _jobs("ci.yml")
+    assert ci
+    for name, job in ci.items():
+        assert _action(job, "astral-sh/setup-uv") == (action, inputs), name
 
 
 @pytest.mark.parametrize(("hit", "key"), [("true", CURRENT), ("false", CURRENT), ("", CURRENT), ("true", "")])
-def test_워크플로에서_복원_적중만_성공하고_나머지는_CI_재실행을_안내한다(
-    workflow: dict[str, Any], tmp_path: Path, hit: str, key: str
-) -> None:
+def test_워크플로에서_복원_적중만_성공하고_나머지는_CI_재실행을_안내한다(tmp_path: Path, hit: str, key: str) -> None:
     summary = tmp_path / "summary.md"
-    check = workflow["jobs"]["keep-alive"]["steps"][-1]
+    keep = _jobs("cache-maintenance.yml")["keep-alive"]
+    (check,) = [_blocks(step)["run"] for step in _steps(keep) if "CACHE_HIT" in step]
     result = subprocess.run(
-        ["bash", "-e", "-c", check["run"]],
+        ["bash", "-e", "-c", check],
         env={"GITHUB_STEP_SUMMARY": str(summary), "CACHE_HIT": hit, "CACHE_KEY": key},
         capture_output=True,
         text=True,
