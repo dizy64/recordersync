@@ -21,16 +21,4 @@ jobs:
           set -euo pipefail
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
 
-          ref="refs/pull/$PR_NUMBER/merge"
-          api="repos/$GITHUB_REPOSITORY/actions/caches"
-          # 삭제 중 페이지가 밀리지 않도록 모든 ID를 먼저 조회한다.
-          ids=$(gh api --paginate "$api?ref=$ref&per_page=100" --jq '.actions_caches[].id')
-
-          deleted=0
-          trap 'echo "PR #$PR_NUMBER 캐시 ${deleted}개 삭제" >> "$GITHUB_STEP_SUMMARY"' EXIT
-          while IFS= read -r id; do
-            [[ -n "$id" ]] || continue
-            [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
-            gh api --method DELETE "$api/$id"
-            deleted=$((deleted + 1))
-          done <<< "$ids"
+          gh cache delete --all --repo "$GITHUB_REPOSITORY" --ref "refs/pull/$PR_NUMBER/merge" --succeed-on-no-caches
