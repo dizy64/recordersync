@@ -4,6 +4,8 @@ RecorderSync의 사용자 동작과 공개 연동 계약 변경을 버전별로 
 
 ## Unreleased
 
+## 0.6.0 - 2027-01-01
+
 ### 호환성
 
 - 현재 코드가 만들거나 읽지 않는 리포트 스키마 v2·v3·v4를 `main`과 wheel에서 제거한다. 리포트 형식과 `process --analysis-report`의 동작은 바뀌지 않는다. 이전 리포트를 직접 검증하던 도구는 `main` 주소나 설치된 패키지의 파일 대신 [릴리스 태그의 스키마](../reference/report-schema.md#버전-정책)를 사용해야 한다.
