@@ -2,9 +2,17 @@
 
 ## 버전 정책
 
-현재 `version`은 `5`다. v2는 `partial` 상태와 다중 `segments`, `coverage_ratio`를 추가했고, v3는 auto mix의 `mix_recommendation`을, v4는 process 결과의 `video_processing`과 분석 재사용 입력의 영상 스트림 메타데이터를, v5는 분석 재사용 입력 영상의 `audio_start_seconds`를 추가한다. 스키마가 알 수 없는 필드를 거부하므로 새 필드를 추가할 때도 REPORT_VERSION 증가와 이전 스키마 보존이 필요하다.
+현재 `version`은 `5`다. v2는 `partial` 상태와 다중 `segments`, `coverage_ratio`를 추가했고, v3는 auto mix의 `mix_recommendation`을, v4는 process 결과의 `video_processing`과 분석 재사용 입력의 영상 스트림 메타데이터를, v5는 분석 재사용 입력 영상의 `audio_start_seconds`를 추가한다. 스키마가 알 수 없는 필드를 거부하므로 새 필드를 추가할 때도 REPORT_VERSION을 올리고 스키마 파일을 새 버전으로 교체한다.
 
-기계 판독 가능한 현재 Draft 2020-12 스키마는 [recordersync-report-v5.schema.json](../../schemas/recordersync-report-v5.schema.json)이다. wheel에는 `recordersync/schemas/recordersync-report-v5.schema.json` 경로로도 포함되며, [v4 스키마](../../schemas/recordersync-report-v4.schema.json), [v3 스키마](../../schemas/recordersync-report-v3.schema.json), [v2 스키마](../../schemas/recordersync-report-v2.schema.json)도 이전 계약 그대로 보존한다. 스키마는 필수 필드, 타입, enum, null 가능성, 수치 범위와 알 수 없는 필드를 검증한다. summary 합계, 구간 정렬·겹침, 세션 참조, 입력 파일 지문 같은 교차 필드·파일 시스템 불변식은 각각 도메인 모델과 `process --analysis-report` 런타임 검증의 책임이다.
+기계 판독 가능한 현재 Draft 2020-12 스키마는 [recordersync-report-v5.schema.json](../../schemas/recordersync-report-v5.schema.json)이다. wheel에는 `recordersync/schemas/recordersync-report-v5.schema.json` 경로로도 포함된다. 스키마는 필수 필드, 타입, enum, null 가능성, 수치 범위와 알 수 없는 필드를 검증한다. summary 합계, 구간 정렬·겹침, 세션 참조, 입력 파일 지문 같은 교차 필드·파일 시스템 불변식은 각각 도메인 모델과 `process --analysis-report` 런타임 검증의 책임이다.
+
+`main`과 wheel에는 현재 버전의 스키마만 둔다. 이전 버전으로 만든 리포트는 그 리포트를 만든 릴리스 태그의 스키마로 검증한다. 이전 스키마의 `$id`가 가리키는 `main` 주소는 더 이상 열리지 않으므로 아래 태그 주소를 사용한다.
+
+| 리포트 버전 | 만든 릴리스 | 스키마 |
+|---|---|---|
+| `4` | 0.5.0 | [v0.5.0의 v4 스키마](https://github.com/dizy64/recordersync/blob/v0.5.0/schemas/recordersync-report-v4.schema.json) |
+| `3` | 없음. 0.5.0 이전의 `main`을 직접 설치한 경우만 해당 | [v0.5.0의 v3 스키마](https://github.com/dizy64/recordersync/blob/v0.5.0/schemas/recordersync-report-v3.schema.json) |
+| `2` | 0.4.0–0.4.2 | [v0.4.2의 v2 스키마](https://github.com/dizy64/recordersync/blob/v0.4.2/schemas/recordersync-report-v2.schema.json) |
 
 JSON 키와 `status` 값은 번역하지 않는다. `reason`, `recommendation_reason`, `video_processing.reason`만 `language`에 따라 한국어 또는 영어로 직렬화한다. CLI 기본값은 `ko`이며 `--report-language en`으로 바꿀 수 있다. 소비자는 표시 문구로 분기하지 말고 `status`, `recommended_mode`, `video_processing.method`·`reason_code`, 수치 필드를 사용한다.
 

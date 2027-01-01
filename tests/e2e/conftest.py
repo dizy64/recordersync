@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -127,6 +128,36 @@ def probe_video_timestamps(path: Path) -> tuple[float, ...]:
             raise TypeError(f"ffprobe frame {index} timestamp must be a string")
         timestamps.append(float(timestamp))
     return tuple(timestamps)
+
+
+class DiskImageVolume:
+    """테스트가 직접 만들고 지우는 디스크 이미지."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / "volume"
+        self._image = root / "volume.dmg"
+        run_command(["hdiutil", "create", "-size", "40m", "-fs", "APFS", "-volname", "RSE2E", str(self._image)])
+        self.attach()
+
+    def attach(self) -> None:
+        run_command(["hdiutil", "attach", str(self._image), "-nobrowse", "-mountpoint", str(self.path)])
+
+    def detach(self) -> None:
+        run_command(["hdiutil", "detach", "-force", str(self.path)])
+
+
+@pytest.fixture
+def volume(tmp_path: Path) -> Iterator[DiskImageVolume]:
+    """렌더나 디코딩 도중 분리할 수 있는 볼륨. macOS에서만 만들 수 있다."""
+
+    if shutil.which("hdiutil") is None:
+        pytest.skip("디스크 이미지를 만드는 hdiutil이 필요합니다")
+    volume = DiskImageVolume(tmp_path)
+    try:
+        yield volume
+    finally:
+        if volume.path.is_mount():
+            volume.detach()
 
 
 @pytest.fixture(scope="module")

@@ -19,6 +19,7 @@ from recordersync.audio_levels import (
     OutputChannelLayout,
     decide_static_gain,
 )
+from recordersync.decoding import STALLED_REASON
 from recordersync.mix_analysis import MixRecommendation, MixSourceMetrics
 from recordersync.models import (
     AudioChunk,
@@ -836,15 +837,22 @@ def test_모든_영상_처리_사유는_한국어와_영어_문장을_가진다(
             assert text and text != reason.value
 
 
-def test_영상_복사_실행_실패_사유는_한국어로_번역한다() -> None:
-    report = MatchReport(
-        (),
-        (AudioMatch(Path("a.mov"), 1, MatchStatus.ERROR, reason="FFmpeg video stream copy failed: bad"),),
-    )
+@pytest.mark.parametrize(
+    ("reason", "translated"),
+    [
+        ("FFmpeg video stream copy failed: bad", "원본 영상 스트림 복사에 실패했습니다: bad"),
+        ("Recorder audio could not be read to the end: bad", "녹음을 끝까지 읽지 못했습니다: bad"),
+        ("Source video could not be read to the end: bad", "원본 영상을 끝까지 읽지 못했습니다: bad"),
+        (STALLED_REASON, "FFmpeg가 10분 동안 진행하지 않아 중단했습니다."),
+        (f"{STALLED_REASON}: REC001.WAV", "FFmpeg가 10분 동안 진행하지 않아 중단했습니다: REC001.WAV"),
+    ],
+)
+def test_렌더_실행_실패_사유는_한국어로_번역한다(reason: str, translated: str) -> None:
+    report = MatchReport((), (AudioMatch(Path("a.mov"), 1, MatchStatus.ERROR, reason=reason),))
 
     matches = cast(list[dict[str, object]], report.to_dict()["matches"])
 
-    assert matches[0]["reason"] == "원본 영상 스트림 복사에 실패했습니다: bad"
+    assert matches[0]["reason"] == translated
 
 
 def test_영상_처리_판정은_매칭_수와_맞아야_한다() -> None:

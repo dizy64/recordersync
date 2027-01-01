@@ -12,8 +12,14 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 |---|---|
 | `test_models.py` | 부분 구간 정렬·겹침·영상 경계 불변식 |
 | `test_sessions.py` | 자연 정렬, 연속 조각, gap, 스트림 불일치, 복사 시각 |
-| `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라 |
+| `test_matching.py` | 전체 조기 반환, 부분/다중 구간, 전역 재탐색 상한, 입력 검증, drift, 다중 카메라, 세션 계산 재사용의 결과 동일성 |
 | `test_media.py` | 탐색(AppleDouble 제외), ffprobe 파싱, Matroska 오디오 시작 재확인, PCM, 실패, 조각 frame padding |
+| `test_decoding.py` | 저장 장치별 동시 실행 수, 동시에 디코딩한 결과와 진행 표시의 순서, 실패와 중단, FFmpeg 실행과 출력 나눠 읽기, 멈춘 명령 끝내기 |
+| `test_process_activity.py` | 진행이 없다고 판단하는 기준, macOS와 Linux에서 읽은 프로세스 상태 |
+| `test_render_batch.py` | 동시에 렌더할 영상의 조건과 수, 결과와 진행 표시의 순서, 실패, 디스크 공간 부족, 입력 끊김, 멈춘 렌더, 중단 |
+| `e2e/test_concurrent_render.py` | 하나씩 렌더한 결과와의 바이트·리포트 비교, 실행 중인 CLI에 보낸 SIGINT의 뒷정리 |
+| `e2e/test_stalled_ffmpeg.py` | 도중에 멈춘 FFmpeg의 오류 처리와 기존 결과 보존, FFmpeg 8.0.1을 멈추게 하는 저장 배치의 렌더, 원본을 두 번 여는 명령과 한 번 여는 명령의 결과 비교(결함이 고쳐진 FFmpeg에서만) |
+| `e2e/test_disconnected_volume.py` | 디코딩 도중 볼륨이 분리됐다 다시 연결될 때의 오류 처리. 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
 | `test_audio_levels.py` | EBU R128 파싱, static gain/true-peak 충돌 판정, 최종 AAC 계약 검증 |
 | `test_mix_analysis.py` | 원본별 float 분석 명령, 스펙트럼·stereo 지표, auto component gain/HPF 추천 |
 | `test_render.py` | 출력명·경로 안전, 다중 구간 폴백, 음량 분석/채널 정책, 최종 AAC 검증, 원자 출력 |
@@ -26,7 +32,10 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 | `test_check_markdown_links.py` | 로컬 링크, 외부 URL, 코드 블록, 저장소 이탈, CLI 오류 목록 |
 | `test_check_release_version.py` | 프로젝트·패키지·잠금 파일·태그 일치, 다음 버전 계산과 중복 반영 방지 |
 | `test_report_json_schema.py` | Draft 2020-12 적합성, 실제 payload, 문서 예시, 잘못된 상태·미지 필드 거부 |
+| `e2e/test_unreadable_video.py` | 렌더 방식별 원본 영상 읽기 실패의 오류 처리와 기존 결과 보존, 원래 손상된 영상의 성공 유지. 실제 볼륨 분리는 디스크 이미지를 만들므로 macOS에서만 실행하고 CI에서는 건너뜀 |
+| `e2e/test_unreadable_recording.py` | 형식·렌더 방식별 녹음 읽기 실패의 오류 처리와 기존 결과 보존, 손상·무음 녹음의 성공 유지 |
 | `e2e/test_cli_pipeline.py` | 분할 WAV, 세로 해상도/FPS, VFR 프레임 타임스탬프, conservative/auto 안전 mix·다중 구간 fallback 렌더, 반복 끝 구간 drift 차단 |
+| `e2e/test_recording_seek.py` | 형식별 녹음 탐색 결과와 처음부터 디코딩한 소리의 일치, 뒤쪽 구간의 읽기량, 추정 길이 조각 |
 
 새 테스트 파일을 추가하거나 책임이 바뀌면 이 지도만 갱신한다.
 
@@ -60,8 +69,20 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 영상 중간의 단절과 다른 세션 재시작이 서로 겹치지 않는 여러 구간으로 나뉘는가
 - 최소 부분 길이보다 짧거나 후보가 애매한 창은 승인하지 않는가
 - flat band가 NaN이나 무한대를 만들지 않는가
+- 영상이 여러 개여도 세션 전체의 FFT와 누적합을 한 번만 계산하는가
+- PCM을 나눠 받아 만든 특징이 전체를 한 번에 바꾼 특징과 끝자리까지 같은가
+- 보관한 세션 계산을 다시 쓴 결과가 세션 전체를 매번 FFT한 결과와 완전히 같은가. 무음, 거의 무음, 값이 일정한 대역, 반복, 녹음과 거의 같은 길이의 영상을 포함한다
 
 특징 테스트는 고정 seed를 사용하고, 테스트가 통과하기 쉬운 임계값으로 결과를 조작하지 않는다. 기본 임계값을 변경한다면 반복/무관/정확 매칭 세 종류를 함께 재검증한다.
+
+### 동시 디코딩
+
+- SSD에서는 녹음 조각과 영상을 동시에 디코딩하고, 조각이 하나뿐인 세션이 여러 개여도 함께 디코딩하는가
+- 하드디스크, 네트워크 볼륨, 종류를 확인하지 못한 장치에서는 파일을 원래 순서대로 하나씩만 읽는가
+- 매칭하는 동안 다음 영상을 디코딩하는가
+- 디코딩이 끝나는 순서가 달라져도 매칭 결과, 진행 표시, 보고하는 오류가 하나씩 읽을 때와 같은가
+- 오류나 Ctrl-C로 멈추면 실행 중인 FFmpeg를 끝내고 대기 중인 파일을 시작하지 않는가
+- 읽는 도중 볼륨이 분리됐다 다시 연결돼도 잘린 녹음과 영상으로 매칭하지 않고 어느 파일인지 알리는가. 원래 손상된 파일은 읽은 만큼 쓰는가
 
 ### 렌더와 데이터 안전
 
@@ -69,10 +90,16 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 매니페스트 경로가 임시 디렉터리가 아닌 절대 원본 경로인가
 - replace에 `amix`가 없고 mix에는 보수 기본값 또는 요청한 카메라/외부 볼륨, HPF, `amix normalize=0`이 있는가
 - fallback이 일치 구간마다 올바른 세션 concat 입력을 쓰고 나머지는 카메라음인가
+- 녹음을 읽는 모든 렌더·분석 명령이 3초 이상 앞선 정수 초로 탐색해 읽고 그만큼 버리며, 0초부터 읽을 때는 `-ss`를 넣지 않는가
 - 다중 구간 경계를 기본 50ms crossfade로 연결하고 출력 길이를 영상에 맞추는가
 - fallback에 카메라 오디오가 없거나 구간이 겹치면 렌더 전에 거부하는가
 - VideoToolbox 실패 후 libx265 명령을 만드는가
 - 소프트웨어 폴백도 실패하면 최종 파일이 남지 않는가
+- 종료 코드가 0이어도 녹음 입력의 읽기 오류로 소리가 빠졌으면 결과를 공개하지 않고 libx265로 다시 시도하지 않는가. 다시 읽을 때 재현되지 않는 오류도 실패로 남기고, 필요한 구간 뒤의 오류·디코딩 오류는 성공으로 두는가
+- 종료 코드가 0이어도 원본 영상을 끝까지 읽지 못했으면 결과를 공개하지 않고 libx265로 다시 시도하지 않는가. 볼륨이 바로 다시 연결된 경우도 실패로 남기고, 다시 읽어도 같은 오류가 나는 손상된 영상은 읽은 만큼 렌더하는가
+- 도중에 멈춘 FFmpeg를 끝내고, 결과를 공개하거나 libx265로 다시 시도하지 않고, 하나씩 렌더할 때와 동시에 렌더할 때 모두 다른 영상을 계속 렌더하는가
+- 느리게 읽거나 쓰거나, 계산만 하거나, 크기가 그대로인 파일을 고쳐 쓰거나, 디스크를 기다리거나, Ctrl-Z로 멈춘 FFmpeg를 끝내지 않는가
+- 멈추는 결함이 있는 FFmpeg 버전에서만 영상을 복사하는 mix와 fallback이 카메라 소리를 영상과 다른 입력에서 읽고, 그 입력의 읽기 오류도 원본 영상의 오류로 보는가
 - 기존 출력이 `--overwrite` 없이 보존되는가
 - 기본 출력명에 자동 suffix가 없고 명시한 prefix/suffix만 적용되는가
 - affix의 경로 구분자를 거부하고 원본과 같은 출력 경로는 overwrite도 거부하는가
@@ -92,6 +119,17 @@ RecorderSync의 비즈니스 정책은 단위 테스트로 검증한다. FFmpeg�
 - 목표 LUFS gain이 true-peak 한계를 넘으면 렌더 전에 중단하는가
 - 입력 decoder error와 최종 AAC의 LUFS/true peak/channel/rate/duration/codec 오류가 최종 파일 게시를 막는가
 - mono→stereo 복사에 추가 gain이 없고 stereo→mono는 명시한 경우에만 수행되는가
+
+### 동시 렌더
+
+- 원본 영상, 녹음, 출력 폴더가 모두 SSD에 있을 때만 영상을 복사하는 렌더를 동시에 실행하고, 아니면 원래 순서대로 하나씩 실행하는가
+- 다시 인코딩하는 영상은 다른 렌더와 겹치지 않고 원래 순서에 실행하는가
+- 끝나는 순서가 달라져도 리포트, 진행 표시, 출력 바이트가 하나씩 렌더할 때와 같고, 한 영상의 실패가 다른 영상에 영향을 주지 않는가
+- 배치를 멈추는 오류가 나면 앞선 영상까지만 알리고 뒤의 영상을 시작하지 않는가
+- 디스크 공간이 모자랄 때 성공하는 영상이 하나씩 렌더할 때와 같은가
+- 동시에 렌더하던 영상이 입력을 끝까지 읽지 못하면 결과를 공개하지 않고, 다른 렌더가 끝난 뒤 혼자 다시 렌더하고, 남은 영상을 하나씩 렌더하는가
+- 출력을 쓰지 않는 auto mix dry-run 분석은 남은 공간과 재인코딩 여부와 무관하게 동시에 실행하는가
+- 프로세스 그룹이나 Python에만 SIGINT를 보내도 실행 중인 FFmpeg와 임시 파일이 남지 않고, 끝난 출력은 남으며, 종료 코드가 하나씩 렌더할 때와 같은가
 
 ### CLI와 리포트
 
@@ -140,7 +178,9 @@ features = rng.normal(size=(6, 100)).astype(np.float32)
 
 - NumPy 배열은 `float32`, shape은 `band x frame`을 사용한다.
 - `FFmpegTools`와 `FFmpegRenderer`는 `MagicMock(spec=...)`으로 잘못된 메서드 호출을 조기에 잡는다.
-- subprocess 결과는 `CompletedProcess`로 성공·실패·stderr를 명시한다.
+- subprocess 결과는 `CompletedProcess`로 성공·실패·stderr를 명시한다. 출력을 나눠 읽거나 도중에 끝내는 동작은 `tmp_path`에 만든 대역 실행 파일로 확인한다.
+- 단위 테스트는 실행하는 컴퓨터의 저장 장치와 FFmpeg 버전을 조회하지 않는다. `conftest.py`가 기본값을 SSD가 아닌 장치와 FFmpeg 9.1로 정하므로, 동시 실행을 확인할 때만 SSD로 바꾼다. 동시 렌더 E2E는 `concurrent_cli.py`로 SSD 여부를 정해 CI에서도 같은 경로를 실행한다.
+- 멈춘 FFmpeg의 기준 시간 10분은 사용자 옵션이 아니다. 테스트는 `decoding._STALL_POLICY`를 바꾸고, CLI를 실행하는 E2E는 `short_stall_cli.py`로 줄인다.
 - 파일은 `tmp_path`에 만들고 사용자 홈의 실제 미디어를 참조하지 않는다.
 - 날짜는 timezone-aware UTC를 사용한다.
 - 예외 타입뿐 아니라 운영자가 이해할 수 있는 핵심 메시지도 확인한다.
@@ -173,12 +213,12 @@ uv run python scripts/benchmark_matcher.py --partial
 
 기본 입력은 50ms hop의 12시간 특징과 60초 영상 200개다. 결과에는 총시간, 영상당 p95, peak RSS가 나온다. `--partial`은 서로 멀리 떨어진 24초 구간 두 개 사이에 12초 무관 구간을 넣어 전체 매칭을 실패시키고, 부분 전역 재탐색과 연속 창 로컬 추적을 실제로 수행한다. 알고리즘 변경 검토 시 두 모드를 측정하고 p99도 기록한다.
 
-2026-07-17 Apple Silicon 재측정 기준:
+2026-12-26 Apple M2 Max 측정 기준:
 
 ```text
 mode              total      p95      p99      peak RSS
-default          31.683 s   0.159 s  0.162 s   287.5 MB
---partial       160.178 s   0.806 s  0.809 s   288.5 MB
+default           4.899 s   0.025 s  0.026 s   376.5 MB
+--partial        24.465 s   0.125 s  0.129 s   473.7 MB
 ```
 
 CI 환경 차이 때문에 엄격한 wall-clock 단위 테스트로 만들지 않는다. 대신 알고리즘 변경 PR에 동일 하드웨어 전후 수치를 기록한다.
@@ -191,6 +231,8 @@ VideoToolbox가 없는 CI에서는 재인코딩이 libx265로 실행된다. 재�
 
 `bash scripts/test-e2e.sh`가 다음을 자동 검증한다.
 
+- WAV·AIFF·FLAC·M4A·MP3 녹음의 시작 직후, 조각 경계 앞뒤, 경계를 걸치는 구간, 세션 끝, 단일 조각에서 탐색해 읽은 PCM이 처음부터 디코딩한 PCM과 같은가. 뒤쪽 구간을 렌더할 때 앞 조각의 패킷을 읽지 않는가. FFmpeg가 해당 탐색을 거부하는 버전이면 M4A·MP3의 읽기량 검증만 건너뛴다
+- 앞 조각의 `duration`이 추정값인 MP3 녹음에서도 매칭한 조각의 소리를 읽는가
 - 두 조각이 한 세션이 되는가
 - 시작점이 약 3.00초인가
 - 기본 임계값에서 `matched`인가
@@ -203,6 +245,7 @@ VideoToolbox가 없는 CI에서는 재인코딩이 libx265로 실행된다. 재�
 - 첫 트랙이 6초 늦고 두 번째 트랙이 기본값인 MKV에서 CLI와 공개 Python API가 모두 첫 트랙으로 매칭하고, replace 출력의 외부 녹음 클릭이 흰 프레임과 반 프레임 안에 맞는가 두 번째가 무음 기본 트랙인 경우 mix와 fallback에서 첫 트랙의 카메라음 표식이 남는가
 - Opus pre-skip이 처음 네 패킷을 모두 건너뛰는 WebM에서 외부 녹음 클릭과 흰 프레임이 반 프레임 안에 맞는가
 - 회전·상하 반전 display matrix, HLG, BT.601 원본은 `auto`에서 재인코딩되고, `copy`에서는 출력 없이 `error`가 되는가
+- WAV·AIFF·FLAC·M4A·MP3·ADTS 녹음의 다음 조각이 사라지면 replace, mix, fallback, 음량 안전, 재인코딩 모두 `--overwrite` 대상이던 기존 결과를 보존하고 오류를 내는가. 렌더가 끝나기 전에 조각이 돌아와도 오류인가. 영상이 끝난 뒤의 조각이 사라졌거나, 헤더를 마무리하지 못한 WAV, 잘린 녹음, 손상된 카메라, 무음 녹음은 성공하는가
 - `encode`가 회전·HLG 원본에 기존 변환을 적용하고, full range 8-bit 원본의 Y 값을 10-bit limited range로 실제 변환하는가
 - 원본/외부 볼륨 override와 HP80 mix가 합산 뒤 static gain·AAC 재검증을 통과하는가
 - auto dry-run이 두 원본을 float로 측정하고 렌더 없이 `mix_recommendation`만 보고하는가
